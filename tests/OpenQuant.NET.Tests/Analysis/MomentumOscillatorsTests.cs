@@ -342,6 +342,94 @@ public class MomentumOscillatorsTests
     }
 
     [Fact]
+    public async Task Aroon_WhenHighestHighTies_UsesMostRecentOccurrence()
+    {
+        var results = new List<EnrichedCandle>();
+        var aroon = MomentumOscillators.Aroon("Aroon", 3);
+        var sink = CreateSink(results);
+        aroon.LinkTo(sink, new DataflowLinkOptions { PropagateCompletion = true });
+
+        var candles = new[]
+        {
+            MakeCandle(10m, 20m, 5m, 10m, dayOffset: 0),
+            MakeCandle(10m, 10m, 6m, 10m, dayOffset: 1),
+            MakeCandle(10m, 15m, 7m, 10m, dayOffset: 2),
+            MakeCandle(10m, 20m, 8m, 10m, dayOffset: 3),
+        };
+
+        foreach (var candle in candles)
+        {
+            await aroon.SendAsync(candle);
+        }
+
+        aroon.Complete();
+        await sink.Completion;
+
+        // Queue highs = [20, 10, 15, 20]. The equal highs at idx 0 and idx 3
+        // both set the window maximum; the most recent one is idx 3.
+        Assert.Equal(100m, results[3].Indicators["Aroon_Up"]);
+        Assert.Equal(0m, results[3].Indicators["Aroon_Down"]);
+    }
+
+    [Fact]
+    public async Task Aroon_WhenLowestLowTies_UsesMostRecentOccurrence()
+    {
+        var results = new List<EnrichedCandle>();
+        var aroon = MomentumOscillators.Aroon("Aroon", 3);
+        var sink = CreateSink(results);
+        aroon.LinkTo(sink, new DataflowLinkOptions { PropagateCompletion = true });
+
+        var candles = new[]
+        {
+            MakeCandle(10m, 10m, 5m, 10m, dayOffset: 0),
+            MakeCandle(10m, 11m, 9m, 10m, dayOffset: 1),
+            MakeCandle(10m, 12m, 8m, 10m, dayOffset: 2),
+            MakeCandle(10m, 13m, 5m, 10m, dayOffset: 3),
+        };
+
+        foreach (var candle in candles)
+        {
+            await aroon.SendAsync(candle);
+        }
+
+        aroon.Complete();
+        await sink.Completion;
+
+        // Queue lows = [5, 9, 8, 5]. The equal lows at idx 0 and idx 3
+        // both set the window minimum; the most recent one is idx 3.
+        Assert.Equal(100m, results[3].Indicators["Aroon_Up"]);
+        Assert.Equal(100m, results[3].Indicators["Aroon_Down"]);
+    }
+
+    [Fact]
+    public async Task AroonOsc_WhenHighestHighTies_UsesMostRecentOccurrence()
+    {
+        var results = new List<EnrichedCandle>();
+        var aroonOsc = MomentumOscillators.AroonOsc("AroonOsc", 3);
+        var sink = CreateSink(results);
+        aroonOsc.LinkTo(sink, new DataflowLinkOptions { PropagateCompletion = true });
+
+        var candles = new[]
+        {
+            MakeCandle(10m, 20m, 5m, 10m, dayOffset: 0),
+            MakeCandle(10m, 10m, 6m, 10m, dayOffset: 1),
+            MakeCandle(10m, 15m, 7m, 10m, dayOffset: 2),
+            MakeCandle(10m, 20m, 8m, 10m, dayOffset: 3),
+        };
+
+        foreach (var candle in candles)
+        {
+            await aroonOsc.SendAsync(candle);
+        }
+
+        aroonOsc.Complete();
+        await sink.Completion;
+
+        // Up = 100 (most recent tied high), Down = 0 (oldest unique low).
+        Assert.Equal(100m, results[3].Indicators["AroonOsc"]);
+    }
+
+    [Fact]
     public async Task AroonOsc_WithValidPeriod_ReturnsExpectedValue()
     {
         var results = new List<EnrichedCandle>();

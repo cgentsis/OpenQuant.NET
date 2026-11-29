@@ -55,8 +55,23 @@ public class CrossCheckTests
             aroonOscValues);
 
         // Run Python reference script and assert no mismatches
-        var exitCode = RunReferenceScript(csvPath);
-        Assert.Equal(0, exitCode);
+        var csvDirectory = Path.GetDirectoryName(csvPath)!;
+        try
+        {
+            var (exitCode, output) = RunReferenceScript(csvPath);
+            if (exitCode != 0)
+            {
+                var excerpt = FormatBoundedExcerpt(output, 2000);
+                Assert.Fail($"Python reference script exited with code {exitCode}. Output:\n{excerpt}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(csvDirectory))
+            {
+                Directory.Delete(csvDirectory, recursive: true);
+            }
+        }
     }
 
     private static List<Candle> GenerateCandles()
@@ -141,7 +156,8 @@ public class CrossCheckTests
         List<decimal?> aroonDown,
         List<decimal?> aroonOsc)
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), "OpenQuantCrossCheck");
+        var runId = Guid.NewGuid().ToString("N");
+        var tempDir = Path.Combine(Path.GetTempPath(), "OpenQuantCrossCheck", runId);
         Directory.CreateDirectory(tempDir);
         var csvPath = Path.Combine(tempDir, "data.csv");
         using var writer = new StreamWriter(csvPath);
@@ -192,11 +208,13 @@ public class CrossCheckTests
         return csvPath;
     }
 
-    private static int RunReferenceScript(string csvPath)
+    private static (int ExitCode, string Output) RunReferenceScript(string csvPath)
     {
-        // Resolve the absolute path to the Python reference script, which resides at the repository root.
-        // The test binary runs from bin/Debug/...; navigate up to the solution directory.
-        var scriptPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "..", "..", "cross_check_ref.py"));
+        // Resolve the Python reference script by searching upward from the test binary directory.
+        var binDir = AppContext.BaseDirectory;
+        var scriptDir = FindScriptDirectory(binDir);
+        var scriptPath = Path.Combine(scriptDir, "cross_check_ref.py");
+
         var startInfo = new System.Diagnostics.ProcessStartInfo
         {
             FileName = "python",
@@ -204,13 +222,78 @@ public class CrossCheckTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
-            WorkingDirectory = Directory.GetCurrentDirectory(),
+            WorkingDirectory = binDir,
         };
-        using var proc = System.Diagnostics.Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start python process");
-        proc.WaitForExit();
 
-        // Optionally capture output for debugging (not used in test assertions)
-        return proc.ExitCode;
+        System.Diagnostics.Process? proc = null;
+        try
+        {
+            proc = System.Diagnostics.Process.Start(startInfo);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new InvalidOperationException(
+                "Python could not be started. Ensure 'python' is available on PATH. " +
+                $"Error: {ex.Message}", ex);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidOperationException(
+                "Python could not be started. Ensure 'python' is available on PATH. " +
+                $"Error: {ex.Message}", ex);
+        }
+
+        if (proc == null)
+        {
+            throw new InvalidOperationException(
+                "Python could not be started. Ensure 'python' is available on PATH.");
+        }
+
+        using (proc)
+        {
+            // Drain both redirected streams while the process runs. Without this, a
+            // chatty child can fill the pipe buffer and block inside WaitForExit().
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+
+            proc.WaitForExit();
+            stdoutTask.GetAwaiter().GetResult();
+            stderrTask.GetAwaiter().GetResult();
+
+            var output = stdoutTask.Result + stderrTask.Result;
+            return (proc.ExitCode, output);
+        }
+    }
+
+    private static string FindScriptDirectory(string startDir)
+    {
+        var dir = new System.IO.DirectoryInfo(startDir);
+        while (dir != null)
+        {
+            if (dir.GetFiles("cross_check_ref.py").Length > 0)
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new InvalidOperationException(
+            $"Could not find 'cross_check_ref.py' starting from '{startDir}'. " +
+            "Ensure the script exists at the repository root.");
+    }
+
+    private static string FormatBoundedExcerpt(string text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+        {
+            return text ?? string.Empty;
+        }
+
+        var half = maxLength / 2;
+        var first = text.Substring(0, half);
+        var last = text.Substring(text.Length - half, half);
+        return first + "\n... [truncated] ...\n" + last;
     }
 
     private static string FormatDecimal(decimal? value)

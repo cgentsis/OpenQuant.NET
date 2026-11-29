@@ -8,7 +8,7 @@ NBDEV_BB = 2.0
 PERIOD_STOCH = 14
 SLOWK = 3
 SLOWD = 3
-PERIOD_AARON = 14
+PERIOD_AROON = 14
 TOLERANCE = 1e-6
 
 # Helper functions
@@ -83,14 +83,24 @@ def aroon(highs, lows, period, idx):
         return None, None, None
     high_window = highs[idx+1-period-1:idx+1]  # period+1 values
     low_window = lows[idx+1-period-1:idx+1]
-    # index of most recent (newest) bar is period (0-based from oldest)
-    high_max = max(high_window)
-    low_min = min(low_window)
-    # bars since highest high
-    high_idx = high_window.index(high_max)  # idx from oldest
-    low_idx = low_window.index(low_min)
-    up = ((period - high_idx) / period) * 100.0
-    down = ((period - low_idx) / period) * 100.0
+    # Select the most recent occurrence of each extreme, matching Aroon's
+    # recency semantics and TA-Lib's tie-breaking.
+    high_max = high_window[0]
+    high_idx = 0
+    for window_idx, value in enumerate(high_window):
+        if value >= high_max:
+            high_max = value
+            high_idx = window_idx
+
+    low_min = low_window[0]
+    low_idx = 0
+    for window_idx, value in enumerate(low_window):
+        if value <= low_min:
+            low_min = value
+            low_idx = window_idx
+
+    up = (high_idx / period) * 100.0
+    down = (low_idx / period) * 100.0
     osc = up - down
     return up, down, osc
 
@@ -132,7 +142,7 @@ def main():
         # Stoch
         fastk, slowd = stoch(highs, lows, closes, PERIOD_STOCH, SLOWK, SLOWD, i)
         # Aroon
-        aroon_up, aroon_down, aroon_osc = aroon(highs, lows, PERIOD_AARON, i)
+        aroon_up, aroon_down, aroon_osc = aroon(highs, lows, PERIOD_AROON, i)
         # add to row dict for comparison
         rows[i]['SMA'] = '' if sma_val is None else f"{sma_val:.10f}"
         rows[i]['EMA'] = '' if ema_val is None else f"{ema_val:.10f}"
@@ -166,8 +176,12 @@ def main():
                 mismatches.append((i, key, lib_val, ref_val))
     if mismatches:
         print(f"Found {len(mismatches)} mismatches:")
-        for i, key, lib_val, ref_val in mismatches:
+        capped = mismatches[:20]
+        for i, key, lib_val, ref_val in capped:
             print(f"Row {i} {key}: lib={lib_val} ref={ref_val}")
+        remaining = len(mismatches) - 20
+        if remaining > 0:
+            print(f"... and {remaining} more mismatches")
         sys.exit(1)
     else:
         print('All indicators match reference within tolerance.')
