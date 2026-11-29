@@ -417,6 +417,8 @@ Both are configured in `Directory.Build.props` with `TreatWarningsAsErrors=true`
 | `Aroon(name, period)` | Aroon (outputs `_Up`, `_Down`) |
 | `AroonOsc(name, period)` | Aroon Oscillator |
 
+`Aroon` measures how recently the highest high and lowest low occurred within the lookback window (`_Up` and `_Down`, respectively); `AroonOsc` is their difference. Equal extremes resolve to the most recent occurrence, matching TA-Lib, so an extreme on the current bar yields 100. The Python reference `cross_check_ref.py` at the repository root is used by the cross-check integration test.
+
 ### `DirectionalMovement`
 
 | Method | Description |
@@ -471,6 +473,8 @@ Both are configured in `Directory.Build.props` with `TreatWarningsAsErrors=true`
 ### `YahooFinanceProvider`
 
 Implements `IMarketDataProvider` using the Yahoo Finance v8 chart API. Accepts an `HttpClient` and an optional `baseUri` override for testing.
+
+HTTP requests retry on transient statuses 408, 429, 500, 502, 503, and 504, with at most five total requests per call (one initial request plus four retries). A `Retry-After` header is honored when it contains delta-seconds or an HTTP-date, clamped to 60 seconds; otherwise the provider uses exponential backoff with full jitter and a 250 ms minimum, also capped at 60 seconds. There is no delay after the final request: persistent transient failures throw `HttpRequestException` with `StatusCode` set to the last transient status. Cancellation tokens are honored. The caller remains responsible for configuring the supplied `HttpClient`, including its User-Agent and timeout.
 
 ## License
 

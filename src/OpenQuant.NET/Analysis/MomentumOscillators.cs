@@ -540,35 +540,7 @@ public static class MomentumOscillators
 
                 if (highs.Count == period + 1)
                 {
-                    var highIdx = 0;
-                    var highMax = decimal.MinValue;
-                    var lowIdx = 0;
-                    var lowMin = decimal.MaxValue;
-                    var idx = 0;
-
-                    foreach (var h in highs)
-                    {
-                        if (h >= highMax)
-                        {
-                            highMax = h;
-                            highIdx = idx;
-                        }
-
-                        idx++;
-                    }
-
-                    idx = 0;
-                    foreach (var l in lows)
-                    {
-                        if (l <= lowMin)
-                        {
-                            lowMin = l;
-                            lowIdx = idx;
-                        }
-
-                        idx++;
-                    }
-
+                    var (highIdx, lowIdx) = FindExtremes(highs, lows);
                     enriched.Indicators[name + "_Up"] = ((decimal)highIdx / period) * 100m;
                     enriched.Indicators[name + "_Down"] = ((decimal)lowIdx / period) * 100m;
                 }
@@ -615,35 +587,7 @@ public static class MomentumOscillators
 
                 if (highs.Count == period + 1)
                 {
-                    var highIdx = 0;
-                    var highMax = decimal.MinValue;
-                    var lowIdx = 0;
-                    var lowMin = decimal.MaxValue;
-                    var idx = 0;
-
-                    foreach (var h in highs)
-                    {
-                        if (h >= highMax)
-                        {
-                            highMax = h;
-                            highIdx = idx;
-                        }
-
-                        idx++;
-                    }
-
-                    idx = 0;
-                    foreach (var l in lows)
-                    {
-                        if (l <= lowMin)
-                        {
-                            lowMin = l;
-                            lowIdx = idx;
-                        }
-
-                        idx++;
-                    }
-
+                    var (highIdx, lowIdx) = FindExtremes(highs, lows);
                     var aroonUp = ((decimal)highIdx / period) * 100m;
                     var aroonDown = ((decimal)lowIdx / period) * 100m;
                     enriched.Indicators[name] = aroonUp - aroonDown;
@@ -656,6 +600,45 @@ public static class MomentumOscillators
                 CancellationToken = cancellationToken,
                 MaxDegreeOfParallelism = 1,
             });
+    }
+
+    /// <summary>
+    /// Scans a queue window of highs and lows to find the indices of the highest high
+    /// and lowest low. Uses <c>&gt;=</c> and <c>&lt;=</c> comparisons so that equal
+    /// extremes resolve to their most recent occurrence (index 0 = oldest, index period = newest).
+    /// </summary>
+    private static (int highIdx, int lowIdx) FindExtremes(Queue<decimal> highs, Queue<decimal> lows)
+    {
+        var highIdx = 0;
+        var highMax = decimal.MinValue;
+        var lowIdx = 0;
+        var lowMin = decimal.MaxValue;
+        var idx = 0;
+
+        foreach (var h in highs)
+        {
+            if (h >= highMax)
+            {
+                highMax = h;
+                highIdx = idx;
+            }
+
+            idx++;
+        }
+
+        idx = 0;
+        foreach (var l in lows)
+        {
+            if (l <= lowMin)
+            {
+                lowMin = l;
+                lowIdx = idx;
+            }
+
+            idx++;
+        }
+
+        return (highIdx, lowIdx);
     }
 
     /// <summary>

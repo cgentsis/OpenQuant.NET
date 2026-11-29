@@ -50,6 +50,26 @@ public class YahooFinanceProviderTests
         }
         """;
 
+    private const string FiveCandlesJson = """
+        {
+          "chart": {
+            "result": [{
+              "timestamp": [1704067200, 1704153600, 1704240000, 1704326400, 1704412800],
+              "indicators": {
+                "quote": [{
+                  "open":   [100.0, 101.0, 102.0, 103.0, 104.0],
+                  "high":   [105.0, 106.0, 107.0, 108.0, 109.0],
+                  "low":    [99.0,  100.0, 101.0, 102.0, 103.0],
+                  "close":  [101.0, 102.0, 103.0, 104.0, 105.0],
+                  "volume": [1000,  1100,  1200,  1300,  1400]
+                }]
+              }
+            }],
+            "error": null
+          }
+        }
+        """;
+
     // -----------------------------------------------------------------------
     // Public test methods
     [Fact]
@@ -116,10 +136,128 @@ public class YahooFinanceProviderTests
     }
 
     [Fact]
+    public async Task GetCandlesAsync_WhenCountEqualsAvailable_ReturnsAllCandles()
+    {
+        using var client = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 2);
+
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(104.0m, candles[0].Close);
+        Assert.Equal(106.0m, candles[1].Close);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_ReturnsAvailableCandlesWhenFewerThanRequested()
+    {
+        using var client = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 10);
+
+        Assert.Equal(2, candles.Count);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_ThrowsOnEmptySymbol()
+    {
+        using var client = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetCandlesAsync(string.Empty, DateTimeOffset.UtcNow, 5));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task GetCandlesAsync_ThrowsOnCountLessThanOne(int count)
+    {
+        using var client = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, count));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithFiveCandles_ReturnsLastTwo()
+    {
+        using var client = CreateMockClient(FiveCandlesJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 2);
+
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(104.0m, candles[0].Close);
+        Assert.Equal(105.0m, candles[1].Close);
+        Assert.Equal(1300L, candles[0].Volume);
+        Assert.Equal(1400L, candles[1].Volume);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithFiveCandles_ReturnsLastOne()
+    {
+        using var client = CreateMockClient(FiveCandlesJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 1);
+
+        Assert.Single(candles);
+        Assert.Equal(105.0m, candles[0].Close);
+        Assert.Equal(104.0m, candles[0].Open);
+        Assert.Equal(1400L, candles[0].Volume);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_EmptyResult_ReturnsNull()
+    {
+        using var client = CreateMockClient(EmptyResultJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candle = await provider.GetLatestCandleAsync("EMPTY");
+
+        Assert.Null(candle);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_429Then200_SucceedsAfterRetries()
+    {
+        var handler = new QueuedHttpMessageHandler([
+            QueuedResponse.TooManyRequests(retryAfterSeconds: 0),
+            QueuedResponse.Ok(ValidChartJson),
+        ]);
+        var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 2);
+
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(2, handler.RequestCount);
+    }
+
+    [Fact]
     public void GetRetryDelay_DeltaSeconds_ReturnsExactValue()
     {
         var retryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(42));
         var delay = YahooFinanceProvider.GetRetryDelay(retryAfter, attempt: 2);
+        Assert.Equal(TimeSpan.FromSeconds(42), delay);
+    }
+
+    [Fact]
+    public void GetRetryDelay_DeltaSecondsHeaderFromResponse_ReturnsExactValue()
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(42));
+
+        // response.Headers.RetryAfter returns the typed RetryConditionHeaderValue
+        // whose Delta property should match what we set.
+        Assert.NotNull(response.Headers.RetryAfter);
+        Assert.NotNull(response.Headers.RetryAfter.Delta);
+        Assert.Equal(TimeSpan.FromSeconds(42), response.Headers.RetryAfter.Delta);
+
+        var delay = YahooFinanceProvider.GetRetryDelay(response.Headers.RetryAfter, attempt: 0);
         Assert.Equal(TimeSpan.FromSeconds(42), delay);
     }
 
@@ -164,12 +302,12 @@ public class YahooFinanceProviderTests
         // The typed RetryAfter should be null because "-1" is not a valid HTTP-date or delta-seconds.
         Assert.Null(response.Headers.RetryAfter);
 
-        var delay = YahooFinanceProvider.GetRetryDelay(retryAfter: null, attempt: 0);
+        var delay = YahooFinanceProvider.GetRetryDelay(response.Headers.RetryAfter, attempt: 0);
 
-        // Falls back to exponential backoff with full jitter (attempt 0 → [0s, 1s]).
+        // Falls back to exponential backoff with jitter (attempt 0 → [250ms, 1s]).
         Assert.True(
-            delay >= TimeSpan.Zero && delay <= TimeSpan.FromSeconds(1),
-            $"Expected [0s, 1s] but got {delay.TotalSeconds}s");
+            delay >= TimeSpan.FromMilliseconds(250) && delay <= TimeSpan.FromSeconds(1),
+            $"Expected [250ms, 1s] but got {delay.TotalSeconds}s");
     }
 
     [Fact]
@@ -185,20 +323,20 @@ public class YahooFinanceProviderTests
     [Fact]
     public void GetRetryDelay_NullHeaderUsesExponentialFallback()
     {
-        // With full jitter, delay is in [0, cappedExponentialBackoff].
+        // With the 250 ms floor, delay is in [250ms, cappedExponentialBackoff].
         var delay0 = YahooFinanceProvider.GetRetryDelay(retryAfter: null, attempt: 0);
         var delay1 = YahooFinanceProvider.GetRetryDelay(retryAfter: null, attempt: 1);
         var delay2 = YahooFinanceProvider.GetRetryDelay(retryAfter: null, attempt: 2);
 
         Assert.True(
-            delay0 >= TimeSpan.Zero && delay0 <= TimeSpan.FromSeconds(1),
-            $"Attempt 0: expected [0s, 1s] with full jitter but got {delay0.TotalSeconds}s");
+            delay0 >= TimeSpan.FromMilliseconds(250) && delay0 <= TimeSpan.FromSeconds(1),
+            $"Attempt 0: expected [250ms, 1s] with jitter but got {delay0.TotalSeconds}s");
         Assert.True(
-            delay1 >= TimeSpan.Zero && delay1 <= TimeSpan.FromSeconds(2),
-            $"Attempt 1: expected [0s, 2s] with full jitter but got {delay1.TotalSeconds}s");
+            delay1 >= TimeSpan.FromMilliseconds(250) && delay1 <= TimeSpan.FromSeconds(2),
+            $"Attempt 1: expected [250ms, 2s] with jitter but got {delay1.TotalSeconds}s");
         Assert.True(
-            delay2 >= TimeSpan.Zero && delay2 <= TimeSpan.FromSeconds(4),
-            $"Attempt 2: expected [0s, 4s] with full jitter but got {delay2.TotalSeconds}s");
+            delay2 >= TimeSpan.FromMilliseconds(250) && delay2 <= TimeSpan.FromSeconds(4),
+            $"Attempt 2: expected [250ms, 4s] with jitter but got {delay2.TotalSeconds}s");
     }
 
     [Fact]
@@ -209,11 +347,11 @@ public class YahooFinanceProviderTests
         var delay6 = YahooFinanceProvider.GetRetryDelay(retryAfter: null, attempt: 6);
 
         Assert.True(
-            delay5 <= TimeSpan.FromSeconds(60),
-            $"Attempt 5: expected <= 60s but got {delay5.TotalSeconds}s");
+            delay5 >= TimeSpan.FromMilliseconds(250) && delay5 <= TimeSpan.FromSeconds(60),
+            $"Attempt 5: expected [250ms, 60s] but got {delay5.TotalSeconds}s");
         Assert.True(
-            delay6 <= TimeSpan.FromSeconds(60),
-            $"Attempt 6: expected <= 60s but got {delay6.TotalSeconds}s");
+            delay6 >= TimeSpan.FromMilliseconds(250) && delay6 <= TimeSpan.FromSeconds(60),
+            $"Attempt 6: expected [250ms, 60s] but got {delay6.TotalSeconds}s");
     }
 
     [Fact]

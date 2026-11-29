@@ -8,7 +8,7 @@ NBDEV_BB = 2.0
 PERIOD_STOCH = 14
 SLOWK = 3
 SLOWD = 3
-PERIOD_AARON = 14
+PERIOD_AROON = 14
 TOLERANCE = 1e-6
 
 # Helper functions
@@ -142,7 +142,7 @@ def main():
         # Stoch
         fastk, slowd = stoch(highs, lows, closes, PERIOD_STOCH, SLOWK, SLOWD, i)
         # Aroon
-        aroon_up, aroon_down, aroon_osc = aroon(highs, lows, PERIOD_AARON, i)
+        aroon_up, aroon_down, aroon_osc = aroon(highs, lows, PERIOD_AROON, i)
         # add to row dict for comparison
         rows[i]['SMA'] = '' if sma_val is None else f"{sma_val:.10f}"
         rows[i]['EMA'] = '' if ema_val is None else f"{ema_val:.10f}"
@@ -176,8 +176,12 @@ def main():
                 mismatches.append((i, key, lib_val, ref_val))
     if mismatches:
         print(f"Found {len(mismatches)} mismatches:")
-        for i, key, lib_val, ref_val in mismatches:
+        capped = mismatches[:20]
+        for i, key, lib_val, ref_val in capped:
             print(f"Row {i} {key}: lib={lib_val} ref={ref_val}")
+        remaining = len(mismatches) - 20
+        if remaining > 0:
+            print(f"... and {remaining} more mismatches")
         sys.exit(1)
     else:
         print('All indicators match reference within tolerance.')

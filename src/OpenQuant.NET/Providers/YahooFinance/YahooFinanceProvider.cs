@@ -14,6 +14,7 @@ namespace OpenQuant.Providers.YahooFinance;
 public sealed class YahooFinanceProvider : IMarketDataProvider
 {
     private const int MaxRetryAttempts = 5;
+    private const double MinFallbackRetryDelayMs = 250.0;
 
     private static readonly Uri DefaultBaseUri = new("https://query1.finance.yahoo.com/v8/finance/chart");
 
@@ -146,11 +147,11 @@ public sealed class YahooFinanceProvider : IMarketDataProvider
             return TimeSpan.FromSeconds(Math.Min(60, Math.Max(0, deltaVal.TotalSeconds)));
         }
 
-        // Exponential backoff with full jitter: 1s, 2s, 4s, 8s, 16s (capped at 60s).
+        // Exponential backoff with jitter and a 250 ms floor: 1s, 2s, 4s, 8s, 16s (capped at 60s).
         var baseDelay = Math.Pow(2, attempt);
         var cappedDelay = Math.Min(60.0, baseDelay);
-        var jitter = Random.Shared.NextDouble() * cappedDelay;
-        return TimeSpan.FromSeconds(jitter);
+        var jitterMs = Random.Shared.NextDouble() * cappedDelay * 1000.0;
+        return TimeSpan.FromMilliseconds(Math.Min(cappedDelay * 1000.0, Math.Max(MinFallbackRetryDelayMs, jitterMs)));
     }
 
     private static bool IsTransientStatusCode(HttpStatusCode statusCode)
@@ -257,7 +258,7 @@ public sealed class YahooFinanceProvider : IMarketDataProvider
         }
 
         throw new HttpRequestException(
-            $"HTTP transient error persisted after {MaxRetryAttempts} retry attempts.",
+            $"HTTP transient error persisted after {MaxRetryAttempts} requests.",
             inner: null,
             statusCode: lastTransientStatusCode);
     }
