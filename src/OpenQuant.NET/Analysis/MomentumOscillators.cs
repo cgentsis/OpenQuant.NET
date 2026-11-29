@@ -509,6 +509,7 @@ public static class MomentumOscillators
     /// <c>{name}_Up</c> and <c>{name}_Down</c>.
     /// Aroon Up = ((period − bars since highest high) / period) × 100.
     /// Aroon Down = ((period − bars since lowest low) / period) × 100.
+    /// Equal highs or lows resolve to their most recent occurrence.
     /// </summary>
     /// <param name="name">The key prefix for the output values.</param>
     /// <param name="period">The lookback period.</param>
@@ -547,7 +548,7 @@ public static class MomentumOscillators
 
                     foreach (var h in highs)
                     {
-                        if (h > highMax)
+                        if (h >= highMax)
                         {
                             highMax = h;
                             highIdx = idx;
@@ -559,7 +560,7 @@ public static class MomentumOscillators
                     idx = 0;
                     foreach (var l in lows)
                     {
-                        if (l < lowMin)
+                        if (l <= lowMin)
                         {
                             lowMin = l;
                             lowIdx = idx;
@@ -583,6 +584,7 @@ public static class MomentumOscillators
 
     /// <summary>
     /// Creates a transform block that computes the Aroon Oscillator: Aroon Up − Aroon Down.
+    /// Equal highs or lows resolve to their most recent occurrence.
     /// </summary>
     /// <param name="name">The key under which the value is stored in <see cref="EnrichedCandle.Indicators"/>.</param>
     /// <param name="period">The lookback period.</param>
@@ -621,7 +623,7 @@ public static class MomentumOscillators
 
                     foreach (var h in highs)
                     {
-                        if (h > highMax)
+                        if (h >= highMax)
                         {
                             highMax = h;
                             highIdx = idx;
@@ -633,7 +635,7 @@ public static class MomentumOscillators
                     idx = 0;
                     foreach (var l in lows)
                     {
-                        if (l < lowMin)
+                        if (l <= lowMin)
                         {
                             lowMin = l;
                             lowIdx = idx;

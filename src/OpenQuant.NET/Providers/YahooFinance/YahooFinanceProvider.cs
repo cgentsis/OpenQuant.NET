@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Threading;
 using OpenQuant.Models;
 using OpenQuant.Providers.YahooFinance.Dto;
 
@@ -10,8 +13,11 @@ namespace OpenQuant.Providers.YahooFinance;
 /// </summary>
 public sealed class YahooFinanceProvider : IMarketDataProvider
 {
+    private const int MaxRetryAttempts = 5;
+
     private static readonly Uri DefaultBaseUri = new("https://query1.finance.yahoo.com/v8/finance/chart");
 
+    // Random.Shared is thread-safe and suitable for concurrent use.
     private readonly HttpClient _httpClient;
     private readonly Uri _baseUri;
 
@@ -55,10 +61,8 @@ public sealed class YahooFinanceProvider : IMarketDataProvider
         var period2 = to.ToUnixTimeSeconds();
         var url = $"{_baseUri}/{Uri.EscapeDataString(symbol)}?period1={period1}&period2={period2}&interval=1d&events=history";
 
-        var response = await _httpClient.GetFromJsonAsync<YahooChartResponse>(url, cancellationToken)
-            ?? throw new HttpRequestException("Received null response from Yahoo Finance.");
-
-        return ParseCandles(response);
+        var chartResponse = await GetChartResponseAsync(url, cancellationToken);
+        return ParseCandles(chartResponse);
     }
 
     /// <summary>
@@ -83,7 +87,7 @@ public sealed class YahooFinanceProvider : IMarketDataProvider
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
 
-        // Fetch ~1.5× calendar days to account for weekends/holidays (≈5 trading days per 7 calendar days).
+        // Fetch ~1.5x calendar days to account for weekends/holidays (5 trading days per 7 calendar days).
         var calendarDays = (int)Math.Ceiling(count * 1.5) + 10;
         var from = asOf.AddDays(-calendarDays);
 
@@ -114,11 +118,54 @@ public sealed class YahooFinanceProvider : IMarketDataProvider
 
         var url = $"{_baseUri}/{Uri.EscapeDataString(symbol)}?range=1d&interval=1d&events=history";
 
-        var response = await _httpClient.GetFromJsonAsync<YahooChartResponse>(url, cancellationToken)
-            ?? throw new HttpRequestException("Received null response from Yahoo Finance.");
-
-        var candles = ParseCandles(response);
+        var chartResponse = await GetChartResponseAsync(url, cancellationToken);
+        var candles = ParseCandles(chartResponse);
         return candles.Count > 0 ? candles[^1] : null;
+    }
+
+    /// <summary>
+    /// Computes the delay duration for a transient HTTP error retry, honoring <c>Retry-After</c> headers
+    /// when present and falling back to exponential backoff with full jitter.
+    /// The delay is clamped to the range [0 s, 60 s].
+    /// </summary>
+    internal static TimeSpan GetRetryDelay(RetryConditionHeaderValue? retryAfter, int attempt)
+    {
+        if (retryAfter?.Date is DateTimeOffset dateVal)
+        {
+            var delay = dateVal - DateTimeOffset.UtcNow;
+            if (delay > TimeSpan.Zero)
+            {
+                return TimeSpan.FromSeconds(Math.Min(60, Math.Max(0, delay.TotalSeconds)));
+            }
+
+            return TimeSpan.Zero;
+        }
+
+        if (retryAfter?.Delta is TimeSpan deltaVal)
+        {
+            return TimeSpan.FromSeconds(Math.Min(60, Math.Max(0, deltaVal.TotalSeconds)));
+        }
+
+        // Exponential backoff with full jitter: 1s, 2s, 4s, 8s, 16s (capped at 60s).
+        var baseDelay = Math.Pow(2, attempt);
+        var cappedDelay = Math.Min(60.0, baseDelay);
+        var jitter = Random.Shared.NextDouble() * cappedDelay;
+        return TimeSpan.FromSeconds(jitter);
+    }
+
+    private static bool IsTransientStatusCode(HttpStatusCode statusCode)
+    {
+        return statusCode switch
+        {
+            HttpStatusCode.RequestTimeout
+            or HttpStatusCode.TooManyRequests
+            or HttpStatusCode.InternalServerError
+            or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable
+            or HttpStatusCode.GatewayTimeout
+                => true,
+            _ => false,
+        };
     }
 
     private static List<Candle> ParseCandles(YahooChartResponse response)
@@ -167,5 +214,51 @@ public sealed class YahooFinanceProvider : IMarketDataProvider
         }
 
         return candles;
+    }
+
+    /// <summary>
+    /// Retrieves and deserializes a Yahoo Finance chart response with retry logic for transient HTTP errors.
+    /// </summary>
+    private async Task<YahooChartResponse> GetChartResponseAsync(string url, CancellationToken cancellationToken)
+    {
+        HttpStatusCode? lastTransientStatusCode = null;
+
+        for (var attempt = 0; attempt < MaxRetryAttempts; attempt++)
+        {
+            using var response = await _httpClient.GetAsync(url, cancellationToken);
+
+            if (response.IsSuccessStatusCode)
+            {
+                var result = await response.Content.ReadFromJsonAsync<YahooChartResponse>(cancellationToken: cancellationToken)
+                    ?? throw new HttpRequestException("Received null response from Yahoo Finance.");
+                return result;
+            }
+
+            var statusCode = response.StatusCode;
+
+            if (IsTransientStatusCode(statusCode))
+            {
+                lastTransientStatusCode = statusCode;
+
+                // Skip backoff on the final attempt to fail fast.
+                if (attempt < MaxRetryAttempts - 1)
+                {
+                    var delay = GetRetryDelay(response.Headers.RetryAfter, attempt);
+                    await Task.Delay(delay, cancellationToken);
+                }
+
+                continue;
+            }
+
+            throw new HttpRequestException(
+                $"HTTP {statusCode} ({(int)statusCode}) from Yahoo Finance.",
+                inner: null,
+                statusCode: statusCode);
+        }
+
+        throw new HttpRequestException(
+            $"HTTP transient error persisted after {MaxRetryAttempts} retry attempts.",
+            inner: null,
+            statusCode: lastTransientStatusCode);
     }
 }

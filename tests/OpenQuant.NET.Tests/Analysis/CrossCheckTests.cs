@@ -207,9 +207,16 @@ public class CrossCheckTests
             WorkingDirectory = Directory.GetCurrentDirectory(),
         };
         using var proc = System.Diagnostics.Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start python process");
-        proc.WaitForExit();
 
-        // Optionally capture output for debugging (not used in test assertions)
+        // Drain both redirected streams while the process runs. Without this, a
+        // chatty child can fill the pipe buffer and block inside WaitForExit().
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+
+        proc.WaitForExit();
+        stdoutTask.GetAwaiter().GetResult();
+        stderrTask.GetAwaiter().GetResult();
+
         return proc.ExitCode;
     }
 
