@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0</TargetFrameworks>
+    <TargetFrameworks>net11.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>OpenQuant</RootNamespace>
@@ -27,7 +27,8 @@
 
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-    <PackageReference Include="System.Threading.Tasks.Dataflow" Version="9.*" />
+
+    <PackageReference Include="OpenTws.IbApi" Version="9.79.1" />
   </ItemGroup>
 
 </Project>
