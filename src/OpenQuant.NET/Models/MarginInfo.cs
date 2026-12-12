@@ -5,6 +5,9 @@ namespace OpenQuant.Models;
 /// </summary>
 public sealed record MarginInfo
 {
+    /// <summary>Gets the account identifier for this margin information.</summary>
+    public required string AccountId { get; init; }
+
     /// <summary>Gets the required initial margin.</summary>
     public required decimal InitialMargin { get; init; }
 

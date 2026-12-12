@@ -10,7 +10,6 @@ using Xunit;
 #pragma warning disable SA1505 // Opening brace should not be followed by a blank line
 namespace OpenQuant.Tests.Providers.InteractiveBrokers
 {
-
 public class InteractiveBrokersProviderTests
 {
     private static readonly IbConnectionInfo DummyConnection = new() { Host = "localhost", Port = 7496, ClientId = 1 };
@@ -75,8 +74,8 @@ public class InteractiveBrokersProviderTests
     {
         var trades = new List<Trade>
         {
-            new Trade { TradeId = 1, Symbol = "AAPL", Quantity = 10, Price = 151m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Buy" },
-            new Trade { TradeId = 2, Symbol = "MSFT", Quantity = 5, Price = 255m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Sell" },
+            new Trade { TradeId = 0, ExecId = "trade001", Symbol = "AAPL", Quantity = 10, Price = 151m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Buy" },
+            new Trade { TradeId = 0, ExecId = "trade002", Symbol = "MSFT", Quantity = 5, Price = 255m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Sell" },
         };
         var client = new FakeInteractiveBrokersClient(trades: trades);
         var provider = new InteractiveBrokersProvider(client);
@@ -87,7 +86,7 @@ public class InteractiveBrokersProviderTests
     [Fact]
     public async Task GetMarginInfoAsync_ReturnsMarginInfo()
     {
-        var margin = new MarginInfo { InitialMargin = 5000m, MaintenanceMargin = 3000m, AvailableFunds = 20000m };
+        var margin = new MarginInfo { AccountId = "U12345", InitialMargin = 5000m, MaintenanceMargin = 3000m, AvailableFunds = 20000m };
         var client = new FakeInteractiveBrokersClient(marginInfo: margin);
         var provider = new InteractiveBrokersProvider(client);
         var result = await provider.GetMarginInfoAsync(DummyConnection);
@@ -121,7 +120,7 @@ public class InteractiveBrokersProviderTests
             _holdings = holdings ?? [];
             _openOrders = openOrders ?? [];
             _trades = trades ?? [];
-            _marginInfo = marginInfo ?? new MarginInfo { InitialMargin = 0m, MaintenanceMargin = 0m, AvailableFunds = 0m };
+            _marginInfo = marginInfo ?? new MarginInfo { AccountId = string.Empty, InitialMargin = 0m, MaintenanceMargin = 0m, AvailableFunds = 0m };
         }
 
         public Task<AccountSummary> GetAccountSummaryAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>

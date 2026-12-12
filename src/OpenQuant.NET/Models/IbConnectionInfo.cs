@@ -13,4 +13,7 @@ public sealed record IbConnectionInfo
 
     /// <summary>Gets the client identifier used to distinguish this client from others.</summary>
     public required int ClientId { get; init; }
+
+    /// <summary>Gets the Interactive Brokers account identifier (e.g., "U1234567").</summary>
+    public string? AccountId { get; init; }
 }

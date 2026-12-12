@@ -8,6 +8,9 @@ public sealed record Trade
     /// <summary>Gets the trade identifier assigned by IB.</summary>
     public required int TradeId { get; init; }
 
+    /// <summary>Gets the raw execution ID from Interactive Brokers (e.g., "ABC123456").</summary>
+    public required string ExecId { get; init; }
+
     /// <summary>Gets the ticker symbol for the trade.</summary>
     public required string Symbol { get; init; }
 
