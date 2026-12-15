@@ -22,4 +22,7 @@ public sealed record OpenOrder
 
     /// <summary>Gets the timestamp when the order was submitted.</summary>
     public required DateTimeOffset SubmittedAt { get; init; }
+
+    /// <summary>Gets the contract identity and option-specific fields that disambiguate distinct instruments sharing the same root symbol.</summary>
+    public required Instrument Instrument { get; init; }
 }

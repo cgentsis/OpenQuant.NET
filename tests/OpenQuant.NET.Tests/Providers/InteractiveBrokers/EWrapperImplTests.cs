@@ -1,0 +1,538 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using IBApi;
+using OpenQuant.Models;
+using OpenQuant.Providers.InteractiveBrokers;
+
+using Xunit;
+
+#pragma warning disable SA1505 // Opening brace should not be followed by a blank line
+namespace OpenQuant.Tests.Providers.InteractiveBrokers
+{
+public class EWrapperImplTests
+{
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task RequestAccountSummaryAsync_CompletesWithCallbackDataAndRealAccountId()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> task = wrapper.RequestAccountSummaryAsync(7);
+
+        wrapper.accountSummary(7, "DU1234567", AccountSummaryTags.NetLiquidation, "100000.50", "USD");
+        wrapper.accountSummary(7, "DU1234567", AccountSummaryTags.SettledCash, "2500", "EUR");
+        wrapper.accountSummaryEnd(7);
+
+        SummaryResult result = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal("DU1234567", result.AccountId);
+        Assert.Equal("100000.50", result.Data[AccountSummaryTags.NetLiquidation].value);
+        Assert.Equal("USD", result.Data[AccountSummaryTags.NetLiquidation].currency);
+        Assert.Equal("EUR", result.Data[AccountSummaryTags.SettledCash].currency);
+    }
+
+    [Fact]
+    public async Task RequestAccountSummaryAsync_ErrorFailsOnlyThatRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> first = wrapper.RequestAccountSummaryAsync(1);
+        Task<SummaryResult> second = wrapper.RequestAccountSummaryAsync(2);
+
+        wrapper.error(1, 200, "no security definition");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+
+        wrapper.accountSummary(2, "DU1", AccountSummaryTags.NetLiquidation, "1", "USD");
+        wrapper.accountSummaryEnd(2);
+
+        SummaryResult result = await second.WaitAsync(TestTimeout);
+        Assert.Equal("DU1", result.AccountId);
+    }
+
+    [Fact]
+    public async Task Error_InformationalNoticeDoesNotFailPendingRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> task = wrapper.RequestAccountSummaryAsync(3);
+
+        wrapper.error(-1, 2104, "Market data farm connection is OK");
+
+        Assert.False(task.IsCompleted);
+
+        wrapper.accountSummary(3, "DU1", AccountSummaryTags.NetLiquidation, "5", "USD");
+        wrapper.accountSummaryEnd(3);
+
+        SummaryResult result = await task.WaitAsync(TestTimeout);
+        Assert.Equal("5", result.Data[AccountSummaryTags.NetLiquidation].value);
+        Assert.Null(wrapper.LastError);
+    }
+
+    [Fact]
+    public async Task Error_FatalConnectivityCodeFailsAllPendingRequests()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> summary = wrapper.RequestAccountSummaryAsync(4);
+        Task<IReadOnlyList<Trade>> trades = wrapper.RequestTradesAsync(5);
+
+        wrapper.error(-1, 504, "Not connected");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => trades.WaitAsync(TestTimeout));
+        Assert.NotNull(wrapper.LastError);
+        Assert.Contains("Not connected", wrapper.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Error_ExceptionOverloadFailsPendingRequests()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> task = wrapper.RequestAccountSummaryAsync(6);
+
+        wrapper.error(new IOException("socket closed"));
+
+        InvalidOperationException exception =
+            await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        Assert.Contains("socket closed", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OpenOrder_MarketOrderHasNullLimitPrice()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "AAPL", SecType = "STK", LocalSymbol = "AAPL", ConId = 265598, Currency = "USD" };
+        var order = new Order { TotalQuantity = 10, LmtPrice = double.MaxValue };
+        var orderState = new OrderState();
+
+        wrapper.openOrder(11, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal(11, openOrder.OrderId);
+        Assert.Equal("AAPL", openOrder.Symbol);
+        Assert.Equal(10m, openOrder.Quantity);
+        Assert.Null(openOrder.LimitPrice);
+        Assert.Equal("Unknown", openOrder.Status);
+        Assert.NotNull(openOrder.Instrument);
+        Assert.Equal("STK", openOrder.Instrument.SecurityType);
+        Assert.Equal(265598, openOrder.Instrument.ConId);
+        Assert.Equal("AAPL", openOrder.Instrument.LocalSymbol);
+    }
+
+    [Fact]
+    public async Task OpenOrder_LimitOrderExposesLimitPrice()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "MSFT", Currency = "USD" };
+        var order = new Order { TotalQuantity = 5, LmtPrice = 123.45 };
+        var orderState = new OrderState { Status = "Submitted" };
+
+        wrapper.openOrder(12, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal(123.45m, openOrder.LimitPrice);
+        Assert.Equal("Submitted", openOrder.Status);
+    }
+
+    [Fact]
+    public async Task UpdatePortfolio_ProducesHoldingWithMarketData()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<PortfolioHolding>> task = wrapper.RequestHoldingsAsync();
+
+        wrapper.updateAccountValue("Currency", "USD", "USD", "DU1");
+
+        var contract = new Contract { Symbol = "MSFT", SecType = "STK", LocalSymbol = "MSFT", ConId = 272093, Currency = "USD" };
+        wrapper.updatePortfolio(contract, 10, 55.5, 555, 50, 55, 5, "DU1");
+        wrapper.accountDownloadEnd("DU1");
+
+        IReadOnlyList<PortfolioHolding> holdings = await task.WaitAsync(TestTimeout);
+        PortfolioHolding holding = Assert.Single(holdings);
+
+        Assert.Equal("MSFT", holding.Symbol);
+        Assert.Equal(10m, holding.Quantity);
+        Assert.Equal(50m, holding.AveragePrice);
+        Assert.Equal(55.5m, holding.MarketPrice);
+        Assert.Equal(55m, holding.UnrealizedPnL);
+        Assert.Equal(5m, holding.RealizedPnL);
+        Assert.Equal("USD", holding.Currency);
+        Assert.Equal("DU1", wrapper.PrimaryAccount);
+        Assert.NotNull(holding.Instrument);
+        Assert.Equal("STK", holding.Instrument.SecurityType);
+        Assert.Equal(272093, holding.Instrument.ConId);
+        Assert.Equal("MSFT", holding.Instrument.LocalSymbol);
+        Assert.Null(holding.Instrument.Strike);
+        Assert.Null(holding.Instrument.Right);
+    }
+
+    [Fact]
+    public async Task ExecDetails_MapsPermanentIdSideAndLocalTime()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(9);
+
+        var contract = new Contract { Symbol = "AAPL", SecType = "STK", LocalSymbol = "AAPL", ConId = 265598 };
+        var execution = new Execution
+        {
+            PermId = 42,
+            OrderId = 7,
+            ExecId = "0000e0d5.5f0c1a2b.01.01",
+            AcctNumber = "DU1",
+            Time = "20200605 14:23:55",
+            Shares = 100,
+            Price = 12.5,
+            Side = "BOT",
+        };
+
+        wrapper.execDetails(9, contract, execution);
+        wrapper.execDetailsEnd(9);
+
+        IReadOnlyList<Trade> trades = await task.WaitAsync(TestTimeout);
+        Trade trade = Assert.Single(trades);
+
+        Assert.Equal(42, trade.TradeId);
+        Assert.Equal("0000e0d5.5f0c1a2b.01.01", trade.ExecId);
+        Assert.Equal("AAPL", trade.Symbol);
+        Assert.Equal(100m, trade.Quantity);
+        Assert.Equal(12.5m, trade.Price);
+        Assert.Equal("BOT", trade.Side);
+        Assert.NotEqual(DateTimeOffset.MinValue, trade.ExecutionTime);
+        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(trade.ExecutionTime.DateTime), trade.ExecutionTime.Offset);
+        Assert.NotNull(trade.Instrument);
+        Assert.Equal("STK", trade.Instrument.SecurityType);
+        Assert.Equal(265598, trade.Instrument.ConId);
+        Assert.Equal("AAPL", trade.Instrument.LocalSymbol);
+    }
+
+    [Fact]
+    public async Task ExecDetails_UnparseableTimeYieldsMinValue()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(10);
+
+        var contract = new Contract { Symbol = "AAPL" };
+        var execution = new Execution
+        {
+            PermId = 1,
+            OrderId = 2,
+            ExecId = "abc",
+            Time = "not-a-time",
+            Shares = 1,
+            Price = 1,
+            Side = "SLD",
+        };
+
+        wrapper.execDetails(10, contract, execution);
+        wrapper.execDetailsEnd(10);
+
+        IReadOnlyList<Trade> trades = await task.WaitAsync(TestTimeout);
+        Trade trade = Assert.Single(trades);
+
+        Assert.Equal(DateTimeOffset.MinValue, trade.ExecutionTime);
+    }
+
+    [Fact]
+    public async Task UpdatePortfolio_OptionsWithSameSymbolHaveDistinctContractDetails()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<PortfolioHolding>> task = wrapper.RequestHoldingsAsync();
+
+        wrapper.updateAccountValue("Currency", "USD", "USD", "DU1");
+
+        // Two option contracts on the same underlying (AMTX) — calls and puts with different strikes.
+        var callContract = new Contract
+        {
+            Symbol = "AMTX",
+            SecType = "OPT",
+            ConId = 837502721,
+            LocalSymbol = "AMTX  270115C00001500",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "20270115",
+            Strike = 1.5,
+            Right = "C",
+            Multiplier = "100",
+            Currency = "USD",
+        };
+
+        var putContract = new Contract
+        {
+            Symbol = "AMTX",
+            SecType = "OPT",
+            ConId = 837502722,
+            LocalSymbol = "AMTX  270115P00004000",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "20270115",
+            Strike = 4.0,
+            Right = "P",
+            Multiplier = "100",
+            Currency = "USD",
+        };
+
+        // Also add the underlying stock for comparison.
+        var stkContract = new Contract
+        {
+            Symbol = "AMTX",
+            SecType = "STK",
+            ConId = 151367747,
+            LocalSymbol = "AMTX",
+            Exchange = "SMART",
+            Currency = "USD",
+        };
+
+        wrapper.updatePortfolio(stkContract, 1100, 25.0, 27500, 0, 0, 0, "DU1");
+        wrapper.updatePortfolio(callContract, -1, 0.25, -25, 0, -10, 5, "DU1");
+        wrapper.updatePortfolio(putContract, 1, 0.15, 15, 0, 3, -2, "DU1");
+        wrapper.accountDownloadEnd("DU1");
+
+        IReadOnlyList<PortfolioHolding> holdings = await task.WaitAsync(TestTimeout);
+        Assert.Equal(3, holdings.Count);
+
+        // All three share the same root Symbol.
+        Assert.All(holdings, h => Assert.Equal("AMTX", h.Symbol));
+
+        // But each has distinct Instrument.
+        var stock = holdings.First(h => h.Instrument.SecurityType == "STK");
+        var call = holdings.First(h => h.Instrument.SecurityType == "OPT" && h.Instrument.Right == "C");
+        var put = holdings.First(h => h.Instrument.SecurityType == "OPT" && h.Instrument.Right == "P");
+
+        Assert.Equal(151367747, stock.Instrument.ConId);
+        Assert.Equal("AMTX", stock.Instrument.LocalSymbol);
+        Assert.Null(stock.Instrument.Strike);
+        Assert.Null(stock.Instrument.Right);
+        Assert.Null(stock.Instrument.LastTradeDateOrContractMonth);
+
+        Assert.Equal(837502721, call.Instrument.ConId);
+        Assert.Equal("AMTX  270115C00001500", call.Instrument.LocalSymbol);
+        Assert.Equal(1.5m, call.Instrument.Strike);
+        Assert.Equal("C", call.Instrument.Right);
+        Assert.Equal("20270115", call.Instrument.LastTradeDateOrContractMonth);
+
+        Assert.Equal(837502722, put.Instrument.ConId);
+        Assert.Equal("AMTX  270115P00004000", put.Instrument.LocalSymbol);
+        Assert.Equal(4m, put.Instrument.Strike);
+        Assert.Equal("P", put.Instrument.Right);
+        Assert.Equal("20270115", put.Instrument.LastTradeDateOrContractMonth);
+    }
+
+    [Fact]
+    public async Task AbandonAccountSummaryRequest_CancelsPendingTask()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> task = wrapper.RequestAccountSummaryAsync(12);
+
+        wrapper.AbandonAccountSummaryRequest(12);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public void ManagedAccounts_TracksPrimaryAccount()
+    {
+        var wrapper = new EWrapperImpl();
+
+        wrapper.managedAccounts("DU111,DU222");
+
+        Assert.Equal(new[] { "DU111", "DU222" }, wrapper.ManagedAccounts);
+        Assert.Equal("DU111", wrapper.PrimaryAccount);
+    }
+
+    [Fact]
+    public async Task OpenOrder_OrderIdZero_UsesPermIdAsFallback()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "INTC", Currency = "USD" };
+        var order = new Order { TotalQuantity = 100, PermId = 1953102202 };
+        var orderState = new OrderState { Status = "PreSubmitted" };
+
+        wrapper.openOrder(0, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal(1953102202, openOrder.OrderId);
+        Assert.Equal("INTC", openOrder.Symbol);
+        Assert.Equal("PreSubmitted", openOrder.Status);
+    }
+
+    [Fact]
+    public async Task OpenOrder_BothOrderIdAndPermIdZero_KeepsZero()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "UNKNOWN", Currency = "USD" };
+        var order = new Order { TotalQuantity = 1 };
+        var orderState = new OrderState { Status = "Submitted" };
+
+        wrapper.openOrder(0, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal(0, openOrder.OrderId);
+    }
+
+    [Fact]
+    public async Task OpenOrder_PositiveOrderId_PrefersOrderIdOverPermId()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "AAPL", Currency = "USD" };
+        var order = new Order { TotalQuantity = 10, PermId = 99999 };
+        var orderState = new OrderState { Status = "Submitted" };
+
+        wrapper.openOrder(42, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal(42, openOrder.OrderId);
+    }
+
+    [Fact]
+    public async Task NextValidId_CompletesApiReadyTask()
+    {
+        var wrapper = new EWrapperImpl();
+        var apiReady = wrapper.ApiReadyTask;
+
+        Assert.False(apiReady.IsCompleted);
+
+        wrapper.nextValidId(1);
+
+        await apiReady.WaitAsync(TestTimeout);
+        Assert.True(apiReady.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task ResetApiReady_CreatesNewIncompleteTask()
+    {
+        var wrapper = new EWrapperImpl();
+        var firstReady = wrapper.ApiReadyTask;
+
+        wrapper.nextValidId(1);
+        Assert.True(firstReady.IsCompletedSuccessfully);
+
+        wrapper.ResetApiReady();
+        var secondReady = wrapper.ApiReadyTask;
+
+        Assert.NotSame(firstReady, secondReady);
+        Assert.False(secondReady.IsCompleted);
+
+        wrapper.nextValidId(2);
+        Assert.True(secondReady.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task ConnectionClosed_FailsApiReadyAndPendingRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        var apiReady = wrapper.ApiReadyTask;
+        Task<SummaryResult> summary = wrapper.RequestAccountSummaryAsync(100);
+
+        wrapper.connectionClosed();
+
+        InvalidOperationException summaryEx =
+            await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
+        Assert.Contains("connection was closed", summaryEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        InvalidOperationException apiEx =
+            await Assert.ThrowsAsync<InvalidOperationException>(() => apiReady.WaitAsync(TestTimeout));
+        Assert.Contains("connection was closed", apiEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(wrapper.LastError);
+        Assert.Contains("connection was closed", wrapper.LastError, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Error_FatalCodeFailsPendingRequestAndReadiness()
+    {
+        var wrapper = new EWrapperImpl();
+        var apiReady = wrapper.ApiReadyTask;
+        Task<SummaryResult> summary = wrapper.RequestAccountSummaryAsync(101);
+
+        wrapper.error(-1, 504, "Not connected");
+
+        InvalidOperationException summaryEx =
+            await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
+        Assert.Contains("504", summaryEx.Message);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => apiReady.WaitAsync(TestTimeout));
+        Assert.NotNull(wrapper.LastError);
+        Assert.Contains("504", wrapper.LastError);
+    }
+
+    [Fact]
+    public async Task Error_ExceptionOverload_FailsPendingAndReadiness()
+    {
+        var wrapper = new EWrapperImpl();
+        var apiReady = wrapper.ApiReadyTask;
+        Task<SummaryResult> summary = wrapper.RequestAccountSummaryAsync(102);
+
+        wrapper.error(new IOException("socket reset"));
+
+        InvalidOperationException summaryEx =
+            await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
+        Assert.Contains("socket reset", summaryEx.Message);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => apiReady.WaitAsync(TestTimeout));
+        Assert.NotNull(wrapper.LastError);
+    }
+
+    [Fact]
+    public async Task Error_InformationalCodeDoesNotFailPendingOrReadiness()
+    {
+        var wrapper = new EWrapperImpl();
+        var apiReady = wrapper.ApiReadyTask;
+        Task<SummaryResult> summary = wrapper.RequestAccountSummaryAsync(103);
+
+        wrapper.error(-1, 2104, "Market data farm connection is OK");
+
+        Assert.False(apiReady.IsCompleted);
+        Assert.False(summary.IsCompleted);
+        Assert.Null(wrapper.LastError);
+
+        // Normal completion should still work.
+        wrapper.accountSummary(103, "DU1", AccountSummaryTags.NetLiquidation, "500", "USD");
+        wrapper.accountSummaryEnd(103);
+
+        SummaryResult result = await summary.WaitAsync(TestTimeout);
+        Assert.Equal("500", result.Data[AccountSummaryTags.NetLiquidation].value);
+        Assert.Null(wrapper.LastError);
+    }
+
+    [Fact]
+    public async Task Error_NonFatalCodeForSpecificId_FailsOnlyThatRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<SummaryResult> first = wrapper.RequestAccountSummaryAsync(200);
+        Task<SummaryResult> second = wrapper.RequestAccountSummaryAsync(201);
+
+        // errorCode 200 = "no security definition found" — not in the informational or fatal sets.
+        wrapper.error(200, 200, "no security definition found");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+
+        // Second should be unaffected.
+        wrapper.accountSummary(201, "DU1", AccountSummaryTags.NetLiquidation, "100", "USD");
+        wrapper.accountSummaryEnd(201);
+
+        SummaryResult result = await second.WaitAsync(TestTimeout);
+        Assert.Equal("100", result.Data[AccountSummaryTags.NetLiquidation].value);
+    }
+}
+}

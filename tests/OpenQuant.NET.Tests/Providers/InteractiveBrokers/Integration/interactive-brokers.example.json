@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "host": "127.0.0.1",
+  "port": 4002,
+  "clientId": 11,
+  "accountId": null,
+  "connectTimeoutSeconds": 10,
+  "requestTimeoutSeconds": 30,
+  "requireHoldings": false,
+  "requireOpenOrders": false,
+  "requireTrades": false
+}

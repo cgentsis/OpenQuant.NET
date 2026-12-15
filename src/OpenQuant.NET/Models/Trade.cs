@@ -25,4 +25,7 @@ public sealed record Trade
 
     /// <summary>Gets the side of the trade ("Buy" or "Sell").</summary>
     public required string Side { get; init; }
+
+    /// <summary>Gets the contract identity and option-specific fields that disambiguate distinct instruments sharing the same root symbol.</summary>
+    public required Instrument Instrument { get; init; }
 }

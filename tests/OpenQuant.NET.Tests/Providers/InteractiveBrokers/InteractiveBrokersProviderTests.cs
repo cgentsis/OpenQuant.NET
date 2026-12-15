@@ -45,8 +45,8 @@ public class InteractiveBrokersProviderTests
     {
         var holdings = new List<PortfolioHolding>
         {
-            new PortfolioHolding { Symbol = "AAPL", Quantity = 50, AveragePrice = 150m, MarketPrice = 155m, UnrealizedPnL = 250m, RealizedPnL = 0m, Currency = "USD" },
-            new PortfolioHolding { Symbol = "MSFT", Quantity = 20, AveragePrice = 250m, MarketPrice = 260m, UnrealizedPnL = 200m, RealizedPnL = 0m, Currency = "USD" },
+            new PortfolioHolding { Symbol = "AAPL", Quantity = 50, AveragePrice = 150m, MarketPrice = 155m, UnrealizedPnL = 250m, RealizedPnL = 0m, Currency = "USD", Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
+            new PortfolioHolding { Symbol = "MSFT", Quantity = 20, AveragePrice = 250m, MarketPrice = 260m, UnrealizedPnL = 200m, RealizedPnL = 0m, Currency = "USD", Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
         };
         var client = new FakeInteractiveBrokersClient(holdings: holdings);
         var provider = new InteractiveBrokersProvider(client);
@@ -60,8 +60,8 @@ public class InteractiveBrokersProviderTests
     {
         var orders = new List<OpenOrder>
         {
-            new OpenOrder { OrderId = 1, Symbol = "AAPL", Quantity = 10, LimitPrice = 150m, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow },
-            new OpenOrder { OrderId = 2, Symbol = "MSFT", Quantity = 5, LimitPrice = null, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow },
+            new OpenOrder { OrderId = 1, Symbol = "AAPL", Quantity = 10, LimitPrice = 150m, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow, Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
+            new OpenOrder { OrderId = 2, Symbol = "MSFT", Quantity = 5, LimitPrice = null, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow, Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
         };
         var client = new FakeInteractiveBrokersClient(openOrders: orders);
         var provider = new InteractiveBrokersProvider(client);
@@ -74,8 +74,8 @@ public class InteractiveBrokersProviderTests
     {
         var trades = new List<Trade>
         {
-            new Trade { TradeId = 0, ExecId = "trade001", Symbol = "AAPL", Quantity = 10, Price = 151m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Buy" },
-            new Trade { TradeId = 0, ExecId = "trade002", Symbol = "MSFT", Quantity = 5, Price = 255m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Sell" },
+            new Trade { TradeId = 0, ExecId = "trade001", Symbol = "AAPL", Quantity = 10, Price = 151m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Buy", Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
+            new Trade { TradeId = 0, ExecId = "trade002", Symbol = "MSFT", Quantity = 5, Price = 255m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Sell", Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
         };
         var client = new FakeInteractiveBrokersClient(trades: trades);
         var provider = new InteractiveBrokersProvider(client);

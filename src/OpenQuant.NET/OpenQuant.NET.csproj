@@ -31,4 +31,9 @@
     <PackageReference Include="OpenTws.IbApi" Version="9.79.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Allows the test project to unit-test the internal IB wrapper state machine. -->
+    <InternalsVisibleTo Include="OpenQuant.NET.Tests" />
+  </ItemGroup>
+
 </Project>

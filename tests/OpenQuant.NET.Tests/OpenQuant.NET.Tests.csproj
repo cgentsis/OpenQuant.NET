@@ -22,4 +22,14 @@
     <ProjectReference Include="..\..\src\OpenQuant.NET\OpenQuant.NET.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The opt-in Interactive Brokers integration tests read this file at runtime. It is
+         git-ignored and only copied when it exists; copy interactive-brokers.example.json to
+         this name in the source folder to enable the tests. -->
+    <Content Include="Providers/InteractiveBrokers/Integration/interactive-brokers.local.json"
+             Condition="Exists('Providers/InteractiveBrokers/Integration/interactive-brokers.local.json')"
+             Link="interactive-brokers.local.json"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

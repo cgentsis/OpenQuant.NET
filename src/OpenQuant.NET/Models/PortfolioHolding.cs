@@ -25,4 +25,7 @@ public sealed record PortfolioHolding
 
     /// <summary>Gets the currency of the holding (e.g., "USD").</summary>
     public required string Currency { get; init; }
+
+    /// <summary>Gets the contract identity and option-specific fields that disambiguate distinct instruments sharing the same root symbol.</summary>
+    public required Instrument Instrument { get; init; }
 }
