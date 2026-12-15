@@ -107,6 +107,7 @@ public class InteractiveBrokersProviderTests
         private readonly IReadOnlyList<PortfolioHolding> _holdings;
         private readonly IReadOnlyList<OpenOrder> _openOrders;
         private readonly IReadOnlyList<Trade> _trades;
+        private readonly IReadOnlyList<ExecutionFill> _executionFills;
         private readonly MarginInfo _marginInfo;
 
         public FakeInteractiveBrokersClient(
@@ -114,12 +115,14 @@ public class InteractiveBrokersProviderTests
             IReadOnlyList<PortfolioHolding>? holdings = null,
             IReadOnlyList<OpenOrder>? openOrders = null,
             IReadOnlyList<Trade>? trades = null,
+            IReadOnlyList<ExecutionFill>? executionFills = null,
             MarginInfo? marginInfo = null)
         {
             _accountSummary = accountSummary ?? new AccountSummary { AccountId = string.Empty, NetLiquidation = 0m, CashBalance = 0m, BuyingPower = 0m, TotalCashValue = 0m, Currency = string.Empty };
             _holdings = holdings ?? [];
             _openOrders = openOrders ?? [];
             _trades = trades ?? [];
+            _executionFills = executionFills ?? [];
             _marginInfo = marginInfo ?? new MarginInfo { AccountId = string.Empty, InitialMargin = 0m, MaintenanceMargin = 0m, AvailableFunds = 0m };
         }
 
@@ -134,6 +137,9 @@ public class InteractiveBrokersProviderTests
 
         public Task<IReadOnlyList<Trade>> GetTradesAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
             Task.FromResult(_trades);
+
+        public Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(IbConnectionInfo connectionInfo, IBApi.ExecutionFilter? executionFilter = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_executionFills);
 
         public Task<MarginInfo> GetMarginInfoAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
             Task.FromResult(_marginInfo);

@@ -534,5 +534,281 @@ public class EWrapperImplTests
         SummaryResult result = await second.WaitAsync(TestTimeout);
         Assert.Equal("100", result.Data[AccountSummaryTags.NetLiquidation].value);
     }
+
+    [Fact]
+    public async Task RequestExecutionLotsAsync_MapsExecDetailsToExecutionFills()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(50);
+
+        var contract = new Contract
+        {
+            Symbol = "AAPL",
+            SecType = "STK",
+            LocalSymbol = "AAPL",
+            ConId = 265598,
+            Currency = "USD",
+        };
+        var execution = new Execution
+        {
+            OrderId = 42,
+            ClientId = 1,
+            PermId = 98765,
+            ExecId = "exec001.abc",
+            Time = "20240315 10:30:00",
+            AcctNumber = "DU1",
+            Exchange = "SMART",
+            Side = "BOT",
+            Shares = 100,
+            Price = 175.5,
+            CumQty = 250,
+            AvgPrice = 174.25,
+            OrderRef = "ref-42",
+            ModelCode = "HSFID",
+            EvRule = "aussieBond:YearsToExpiration=3",
+            EvMultiplier = 1.25,
+            LastLiquidity = null,
+        };
+
+        wrapper.execDetails(50, contract, execution);
+        wrapper.execDetailsEnd(50);
+
+        IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
+        ExecutionFill fill = Assert.Single(fills);
+
+        Assert.Equal(42, fill.OrderId);
+        Assert.Equal(98765, fill.PermId);
+        Assert.Equal(1, fill.ClientId);
+        Assert.Equal("exec001.abc", fill.ExecId);
+        Assert.Equal("BOT", fill.Side);
+        Assert.Equal(100m, fill.Quantity);
+        Assert.Equal(175.5m, fill.Price);
+        Assert.Equal(250m, fill.CumulativeQuantity);
+        Assert.Equal(174.25m, fill.AveragePrice);
+        Assert.Equal("AAPL", fill.Symbol);
+        Assert.Equal("DU1", fill.Account);
+        Assert.Equal("SMART", fill.Exchange);
+        Assert.NotNull(fill.Instrument);
+        Assert.Equal("STK", fill.Instrument.SecurityType);
+        Assert.Equal(265598, fill.Instrument.ConId);
+        Assert.Equal("AAPL", fill.Instrument.LocalSymbol);
+        Assert.Equal("HSFID", fill.ModelCode);
+        Assert.Equal("ref-42", fill.OrderReference);
+        Assert.Equal("aussieBond:YearsToExpiration=3", fill.EconomicValueRule);
+        Assert.Equal(1.25, fill.EconomicValueMultiplier);
+        Assert.Equal(0m, fill.Commission);
+        Assert.Equal(0m, fill.RealizedPnL);
+    }
+
+    [Fact]
+    public async Task CommissionReport_CorrelatesToPendingExecutionFill()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(60);
+
+        var contract = new Contract { Symbol = "MSFT", SecType = "STK", LocalSymbol = "MSFT", ConId = 272093, Currency = "USD" };
+        var execution = new Execution
+        {
+            OrderId = 10,
+            ClientId = 1,
+            PermId = 555,
+            ExecId = "fill-001",
+            Time = "20240601 09:45:00",
+            AcctNumber = "DU2",
+            Exchange = "ARCA",
+            Side = "SLD",
+            Shares = 50,
+            Price = 420.0,
+            CumQty = 50,
+            AvgPrice = 420.0,
+        };
+
+        wrapper.execDetails(60, contract, execution);
+
+        // Commission arrives after execDetails.
+        var commissionReport = new CommissionReport
+        {
+            ExecId = "fill-001",
+            Commission = 3.45,
+            Currency = "USD",
+            RealizedPNL = 1.20,
+            Yield = 0.001,
+            YieldRedemptionDate = 20240615,
+        };
+        wrapper.commissionReport(commissionReport);
+
+        wrapper.execDetailsEnd(60);
+
+        IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
+        ExecutionFill fill = Assert.Single(fills);
+
+        Assert.Equal(3.45m, fill.Commission);
+        Assert.Equal("USD", fill.CommissionCurrency);
+        Assert.Equal(1.20m, fill.RealizedPnL);
+        Assert.Equal(0.001m, fill.Yield);
+        Assert.Equal(20240615, fill.YieldRedemptionDate);
+    }
+
+    [Fact]
+    public async Task CommissionReport_BuffersWhenNoPendingLots()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // No pending lots request — commission should be buffered.
+        var commissionReport = new CommissionReport
+        {
+            ExecId = "orphan-fill",
+            Commission = 2.0,
+            Currency = "USD",
+            RealizedPNL = 0.5,
+            Yield = 0,
+            YieldRedemptionDate = 0,
+        };
+        wrapper.commissionReport(commissionReport);
+
+        // Now start a lots request with a matching ExecId — buffered commission won't apply.
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(70);
+
+        var contract = new Contract { Symbol = "TSLA", SecType = "STK", LocalSymbol = "TSLA", ConId = 33785, Currency = "USD" };
+        var execution = new Execution
+        {
+            OrderId = 20,
+            ClientId = 1,
+            PermId = 777,
+            ExecId = "orphan-fill",
+            Time = "20240701 11:00:00",
+            AcctNumber = "DU3",
+            Exchange = "SMART",
+            Side = "BOT",
+            Shares = 10,
+            Price = 200.0,
+            CumQty = 10,
+            AvgPrice = 200.0,
+        };
+
+        wrapper.execDetails(70, contract, execution);
+        wrapper.execDetailsEnd(70);
+
+        IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
+        ExecutionFill fill = Assert.Single(fills);
+
+        // Commission should remain at default (0) because the commission arrived before the lots request.
+        Assert.Equal(0m, fill.Commission);
+        Assert.Equal(0m, fill.RealizedPnL);
+    }
+
+    [Fact]
+    public async Task AbandonExecutionLotsRequest_CancelsPendingTask()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(80);
+
+        wrapper.AbandonExecutionLotsRequest(80);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task ConnectionClosed_FailsPendingExecutionLotsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(90);
+
+        wrapper.connectionClosed();
+
+        InvalidOperationException exception =
+            await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        Assert.Contains("connection was closed", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task MultipleExecDetails_ProducesMultipleFills()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(100);
+
+        var contract = new Contract { Symbol = "AAPL", SecType = "STK", LocalSymbol = "AAPL", ConId = 265598, Currency = "USD" };
+
+        // First partial fill.
+        var fill1 = new Execution
+        {
+            OrderId = 5,
+            ClientId = 1,
+            PermId = 100,
+            ExecId = "fill-A",
+            Time = "20240101 09:30:00",
+            AcctNumber = "DU1",
+            Exchange = "SMART",
+            Side = "BOT",
+            Shares = 50,
+            Price = 170.0,
+            CumQty = 50,
+            AvgPrice = 170.0,
+        };
+
+        // Second partial fill.
+        var fill2 = new Execution
+        {
+            OrderId = 5,
+            ClientId = 1,
+            PermId = 100,
+            ExecId = "fill-B",
+            Time = "20240101 09:31:00",
+            AcctNumber = "DU1",
+            Exchange = "SMART",
+            Side = "BOT",
+            Shares = 50,
+            Price = 171.0,
+            CumQty = 100,
+            AvgPrice = 170.5,
+        };
+
+        wrapper.execDetails(100, contract, fill1);
+        wrapper.execDetails(100, contract, fill2);
+        wrapper.execDetailsEnd(100);
+
+        IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
+        Assert.Equal(2, fills.Count);
+
+        Assert.Equal("fill-A", fills[0].ExecId);
+        Assert.Equal(50m, fills[0].Quantity);
+        Assert.Equal(170m, fills[0].Price);
+
+        Assert.Equal("fill-B", fills[1].ExecId);
+        Assert.Equal(50m, fills[1].Quantity);
+        Assert.Equal(171m, fills[1].Price);
+    }
+
+    [Fact]
+    public async Task ExecDetailsWithUnparseableTime_YieldsMinValue()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(110);
+
+        var contract = new Contract { Symbol = "GOOG", SecType = "STK", LocalSymbol = "GOOG", ConId = 12345, Currency = "USD" };
+        var execution = new Execution
+        {
+            OrderId = 1,
+            ClientId = 1,
+            PermId = 1,
+            ExecId = "bad-time",
+            Time = "not-a-time",
+            AcctNumber = "DU1",
+            Exchange = "SMART",
+            Side = "BOT",
+            Shares = 1,
+            Price = 1,
+            CumQty = 1,
+            AvgPrice = 1,
+        };
+
+        wrapper.execDetails(110, contract, execution);
+        wrapper.execDetailsEnd(110);
+
+        IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
+        ExecutionFill fill = Assert.Single(fills);
+
+        Assert.Equal(DateTimeOffset.MinValue, fill.Time);
+    }
 }
 }

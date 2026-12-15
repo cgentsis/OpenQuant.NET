@@ -32,4 +32,7 @@ public sealed record Instrument
 
     /// <summary>Gets the contract multiplier (e.g. "100" for equity options), or <c>null</c> when not applicable.</summary>
     public string? Multiplier { get; init; }
+
+    /// <summary>Gets the currency of the instrument (e.g. "USD", "EUR"), or <c>null</c> when not set.</summary>
+    public string? Currency { get; init; }
 }

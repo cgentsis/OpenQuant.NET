@@ -195,6 +195,30 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(
+        IbConnectionInfo connectionInfo,
+        IBApi.ExecutionFilter? executionFilter = null,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
+
+        int reqId = NextRequestId();
+        Task<IReadOnlyList<ExecutionFill>> task = _wrapper.RequestExecutionLotsAsync(reqId);
+
+        try
+        {
+            // A null filter defaults to a blank ExecutionFilter that asks for every execution.
+            Send(() => _socket.reqExecutions(reqId, executionFilter ?? new IBApi.ExecutionFilter()));
+            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _wrapper.AbandonExecutionLotsRequest(reqId);
+        }
+    }
+
+    /// <inheritdoc/>
     public void Dispose()
     {
         if (_disposed)

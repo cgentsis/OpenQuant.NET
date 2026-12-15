@@ -47,6 +47,8 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     private readonly Lock _lock = new();
     private readonly Dictionary<int, AccountSummaryState> _accountSummaries = new();
     private readonly Dictionary<int, TradesState> _trades = new();
+    private readonly Dictionary<int, ExecutionLotsState> _executionLots = new();
+    private readonly Dictionary<string, CommissionReport> _pendingCommissions = new();
     private readonly List<string> _managedAccounts = new();
     private readonly List<OpenOrder> _openOrders = new();
     private HoldingsState? _holdings;
@@ -380,25 +382,55 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            if (!_trades.TryGetValue(reqId, out TradesState? state))
+            // Populate TradesState for GetTradesAsync callers.
+            if (_trades.TryGetValue(reqId, out TradesState? tradesState))
             {
-                Console.Error.WriteLine($"[IB] execDetails for unknown reqId {reqId}.");
-                return;
+                tradesState.Trades.Add(new Trade
+                {
+                    // IB has no dedicated integer execution id. PermId is the stable per-order id, while
+                    // ExecId remains the execution-level unique key.
+                    TradeId = execution.PermId != 0 ? execution.PermId : execution.OrderId,
+                    ExecId = execution.ExecId ?? string.Empty,
+                    Symbol = ResolveSymbol(contract),
+                    Quantity = ToDecimal(execution.Shares),
+                    Price = ToDecimal(execution.Price),
+                    ExecutionTime = ParseExecutionTime(execution.Time),
+                    Side = NonEmpty(execution.Side) ?? "Unknown",
+                    Instrument = ResolveInstrument(contract),
+                });
             }
 
-            state.Trades.Add(new Trade
+            // Populate ExecutionLotsState for GetExecutionLotsAsync callers.
+            foreach (ExecutionLotsState lotsState in _executionLots.Values)
             {
-                // IB has no dedicated integer execution id. PermId is the stable per-order id, while
-                // ExecId remains the execution-level unique key.
-                TradeId = execution.PermId != 0 ? execution.PermId : execution.OrderId,
-                ExecId = execution.ExecId ?? string.Empty,
-                Symbol = ResolveSymbol(contract),
-                Quantity = ToDecimal(execution.Shares),
-                Price = ToDecimal(execution.Price),
-                ExecutionTime = ParseExecutionTime(execution.Time),
-                Side = NonEmpty(execution.Side) ?? "Unknown",
-                Instrument = ResolveInstrument(contract),
-            });
+                lotsState.ExecutionFills.Add(new ExecutionFill
+                {
+                    OrderId = execution.OrderId,
+                    PermId = execution.PermId,
+                    ClientId = execution.ClientId,
+                    ExecId = execution.ExecId ?? string.Empty,
+                    Time = ParseExecutionTime(execution.Time),
+                    Account = NonEmpty(execution.AcctNumber) ?? string.Empty,
+                    Exchange = NonEmpty(execution.Exchange) ?? string.Empty,
+                    Side = NonEmpty(execution.Side) ?? string.Empty,
+                    Quantity = ToDecimal(execution.Shares),
+                    Price = ToDecimal(execution.Price),
+                    CumulativeQuantity = ToDecimal(execution.CumQty),
+                    AveragePrice = ToDecimal(execution.AvgPrice),
+                    Symbol = ResolveSymbol(contract),
+                    Instrument = ResolveInstrument(contract),
+                    Commission = 0m,
+                    CommissionCurrency = string.Empty,
+                    RealizedPnL = 0m,
+                    Yield = 0m,
+                    YieldRedemptionDate = 0,
+                    ModelCode = NonEmpty(execution.ModelCode) ?? string.Empty,
+                    OrderReference = NonEmpty(execution.OrderRef) ?? string.Empty,
+                    EconomicValueRule = execution.EvRule,
+                    EconomicValueMultiplier = execution.EvMultiplier,
+                    LastLiquidity = execution.LastLiquidity?.ToString() ?? string.Empty,
+                });
+            }
         }
     }
 
@@ -407,13 +439,47 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            if (!_trades.Remove(reqId, out TradesState? state))
+            // Handle trades request completion.
+            if (_trades.Remove(reqId, out TradesState? tradeState))
             {
-                // May arrive after the client abandons the request and cancels locally.
+                tradeState.Completion.TrySetResult(tradeState.Trades.AsReadOnly());
                 return;
             }
 
-            state.Completion.TrySetResult(state.Trades.AsReadOnly());
+            // Handle execution lots request completion.
+            if (_executionLots.Remove(reqId, out ExecutionLotsState? lotsState))
+            {
+                lotsState.Completion.TrySetResult(lotsState.ExecutionFills.AsReadOnly());
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void commissionReport(CommissionReport commissionReport)
+    {
+        lock (_lock)
+        {
+            string execId = commissionReport.ExecId ?? string.Empty;
+
+            // If an execution lots request is pending, apply the commission immediately.
+            ExecutionFill? target = _executionLots.Values
+                .SelectMany(s => s.ExecutionFills)
+                .FirstOrDefault(f => string.Equals(f.ExecId, execId, StringComparison.Ordinal));
+
+            if (target != null)
+            {
+                target.Commission = ToDecimal(commissionReport.Commission);
+                target.CommissionCurrency = NonEmpty(commissionReport.Currency) ?? string.Empty;
+                target.RealizedPnL = ToDecimal(commissionReport.RealizedPNL);
+                target.Yield = ToDecimal(commissionReport.Yield);
+                target.YieldRedemptionDate = commissionReport.YieldRedemptionDate;
+            }
+
+            // Otherwise buffer it in case the execDetails callback already ran.
+            if (_executionLots.Count == 0)
+            {
+                _pendingCommissions[execId] = commissionReport;
+            }
         }
     }
 
@@ -548,6 +614,41 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         lock (_lock)
         {
             if (_trades.Remove(reqId, out TradesState? state))
+            {
+                state.Completion.TrySetCanceled();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Registers a pending execution lots request.
+    /// </summary>
+    /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <returns>A task completed by <c>execDetailsEnd</c> or faulted by an error callback.</returns>
+    internal Task<IReadOnlyList<ExecutionFill>> RequestExecutionLotsAsync(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_executionLots.Remove(reqId, out ExecutionLotsState? existing))
+            {
+                existing.Completion.TrySetException(new InvalidOperationException($"Execution lots request {reqId} is already pending."));
+            }
+
+            var state = new ExecutionLotsState();
+            _executionLots[reqId] = state;
+            return state.Completion.Task;
+        }
+    }
+
+    /// <summary>
+    /// Removes a pending execution lots request and cancels its task.
+    /// </summary>
+    /// <param name="reqId">The request identifier to abandon.</param>
+    internal void AbandonExecutionLotsRequest(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_executionLots.Remove(reqId, out ExecutionLotsState? state))
             {
                 state.Completion.TrySetCanceled();
             }
@@ -692,6 +793,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             Strike = contract.Strike > 0 && TryConvertPrice(contract.Strike, out decimal strikePrice) ? strikePrice : null,
             Right = NonEmpty(contract.Right),
             Multiplier = NonEmpty(contract.Multiplier),
+            Currency = NonEmpty(contract.Currency),
         };
     }
 
@@ -751,6 +853,13 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         }
 
         _trades.Clear();
+
+        foreach (ExecutionLotsState state in _executionLots.Values)
+        {
+            state.Completion.TrySetException(exception);
+        }
+
+        _executionLots.Clear();
 
         _holdings?.Completion.TrySetException(exception);
         _holdings = null;
@@ -824,6 +933,21 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         public TaskCompletionSource<IReadOnlyList<Trade>> Completion { get; }
 
         public List<Trade> Trades { get; } = new();
+    }
+
+    /// <summary>
+    /// Mutable state for a single execution lots request.
+    /// </summary>
+    private sealed class ExecutionLotsState
+    {
+        public ExecutionLotsState()
+        {
+            Completion = new TaskCompletionSource<IReadOnlyList<ExecutionFill>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public TaskCompletionSource<IReadOnlyList<ExecutionFill>> Completion { get; }
+
+        public List<ExecutionFill> ExecutionFills { get; } = new();
     }
 
     /// <summary>

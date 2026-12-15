@@ -1,3 +1,4 @@
+using IBApi;
 using OpenQuant.Models;
 
 namespace OpenQuant.Providers.InteractiveBrokers;
@@ -57,5 +58,27 @@ public interface IInteractiveBrokersClient
     /// <returns>Margin information.</returns>
     Task<MarginInfo> GetMarginInfoAsync(
         IbConnectionInfo connectionInfo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieves execution lots (per-fill lots) for the specified connection, optionally
+    /// filtered by an <see cref="IBApi.ExecutionFilter"/>.
+    ///
+    /// Each execution lot represents a single fill — every partial fill, correction, or
+    /// leg of a combo order appears as its own record. Unlike <see cref="GetTradesAsync"/>,
+    /// which returns a simplified <see cref="Trade"/> model, this method returns full
+    /// <see cref="ExecutionFill"/> records including commission and realized P&amp;L from
+    /// the associated commission report.
+    /// </summary>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <param name="executionFilter">
+    /// Optional filter to narrow results. Pass <c>null</c> for a default filter that
+    /// returns every execution of every client and order.
+    /// </param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>Read‑only list of execution lots.</returns>
+    Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(
+        IbConnectionInfo connectionInfo,
+        IBApi.ExecutionFilter? executionFilter = null,
         CancellationToken cancellationToken = default);
 }
