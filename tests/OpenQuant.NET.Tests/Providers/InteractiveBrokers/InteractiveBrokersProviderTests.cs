@@ -45,8 +45,8 @@ public class InteractiveBrokersProviderTests
     {
         var holdings = new List<PortfolioHolding>
         {
-            new PortfolioHolding { Symbol = "AAPL", Quantity = 50, AveragePrice = 150m, MarketPrice = 155m, UnrealizedPnL = 250m, RealizedPnL = 0m, Currency = "USD", Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
-            new PortfolioHolding { Symbol = "MSFT", Quantity = 20, AveragePrice = 250m, MarketPrice = 260m, UnrealizedPnL = 200m, RealizedPnL = 0m, Currency = "USD", Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
+            new PortfolioHolding { Symbol = "AAPL", Quantity = 50, AveragePrice = 150m, MarketPrice = 155m, UnrealizedPnL = 250m, RealizedPnL = 0m, Currency = "USD", AccountId = "DU12345", Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
+            new PortfolioHolding { Symbol = "MSFT", Quantity = 20, AveragePrice = 250m, MarketPrice = 260m, UnrealizedPnL = 200m, RealizedPnL = 0m, Currency = "USD", AccountId = "DU12345", Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
         };
         var client = new FakeInteractiveBrokersClient(holdings: holdings);
         var provider = new InteractiveBrokersProvider(client);
@@ -60,8 +60,8 @@ public class InteractiveBrokersProviderTests
     {
         var orders = new List<OpenOrder>
         {
-            new OpenOrder { OrderId = 1, Symbol = "AAPL", Quantity = 10, LimitPrice = 150m, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow, Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
-            new OpenOrder { OrderId = 2, Symbol = "MSFT", Quantity = 5, LimitPrice = null, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow, Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
+            new OpenOrder { OrderId = 1, Symbol = "AAPL", Quantity = 10, LimitPrice = 150m, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow, AccountId = "DU12345", Action = "BUY", OpenClose = "O", FilledQuantity = 0m, RemainingQuantity = 10m, Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
+            new OpenOrder { OrderId = 2, Symbol = "MSFT", Quantity = 5, LimitPrice = null, Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow, AccountId = "DU12345", Action = "SELL", OpenClose = "O", FilledQuantity = 0m, RemainingQuantity = 5m, Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
         };
         var client = new FakeInteractiveBrokersClient(openOrders: orders);
         var provider = new InteractiveBrokersProvider(client);

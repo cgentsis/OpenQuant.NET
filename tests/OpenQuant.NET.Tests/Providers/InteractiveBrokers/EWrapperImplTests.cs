@@ -122,6 +122,11 @@ public class EWrapperImplTests
         Assert.Equal("STK", openOrder.Instrument.SecurityType);
         Assert.Equal(265598, openOrder.Instrument.ConId);
         Assert.Equal("AAPL", openOrder.Instrument.LocalSymbol);
+        Assert.Equal(string.Empty, openOrder.AccountId);
+        Assert.Equal(string.Empty, openOrder.Action);
+        Assert.Null(openOrder.OpenClose);
+        Assert.Equal(0m, openOrder.FilledQuantity);
+        Assert.Equal(10m, openOrder.RemainingQuantity);
     }
 
     [Fact]
@@ -167,6 +172,7 @@ public class EWrapperImplTests
         Assert.Equal(5m, holding.RealizedPnL);
         Assert.Equal("USD", holding.Currency);
         Assert.Equal("DU1", wrapper.PrimaryAccount);
+        Assert.Equal("DU1", holding.AccountId);
         Assert.NotNull(holding.Instrument);
         Assert.Equal("STK", holding.Instrument.SecurityType);
         Assert.Equal(272093, holding.Instrument.ConId);
@@ -809,6 +815,147 @@ public class EWrapperImplTests
         ExecutionFill fill = Assert.Single(fills);
 
         Assert.Equal(DateTimeOffset.MinValue, fill.Time);
+    }
+
+    [Fact]
+    public async Task UpdatePortfolio_AccountIdCapturedFromAccountName()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<PortfolioHolding>> task = wrapper.RequestHoldingsAsync();
+
+        wrapper.updateAccountValue("Currency", "USD", "USD", "DU99");
+
+        var contract = new Contract { Symbol = "TSLA", SecType = "STK", LocalSymbol = "TSLA", ConId = 33785, Currency = "USD" };
+        wrapper.updatePortfolio(contract, 10, 250.0, 2500, 0, 0, 0, "DU998877");
+        wrapper.accountDownloadEnd("DU998877");
+
+        IReadOnlyList<PortfolioHolding> holdings = await task.WaitAsync(TestTimeout);
+        PortfolioHolding holding = Assert.Single(holdings);
+
+        Assert.Equal("DU998877", holding.AccountId);
+    }
+
+    [Fact]
+    public async Task OpenOrder_CapturesAccountActionOpenCloseFilledAndRemainingQuantity()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "AAPL", Currency = "USD" };
+        var order = new Order
+        {
+            Account = "DU555",
+            Action = "BUY",
+            OpenClose = "O",
+            TotalQuantity = 100,
+            FilledQuantity = 30,
+        };
+        var orderState = new OrderState { Status = "Submitted" };
+
+        wrapper.openOrder(200, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal("DU555", openOrder.AccountId);
+        Assert.Equal("BUY", openOrder.Action);
+        Assert.Equal("O", openOrder.OpenClose);
+        Assert.Equal(30m, openOrder.FilledQuantity);
+        Assert.Equal(70m, openOrder.RemainingQuantity);
+    }
+
+    [Fact]
+    public async Task OpenOrder_RemainingQuantityClampedToZeroWhenFilledExceedsTotal()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        var contract = new Contract { Symbol = "AAPL", Currency = "USD" };
+        var order = new Order
+        {
+            TotalQuantity = 10,
+            FilledQuantity = 10,
+        };
+        var orderState = new OrderState { Status = "Filled" };
+
+        wrapper.openOrder(201, contract, order, orderState);
+        wrapper.openOrderEnd();
+
+        IReadOnlyList<OpenOrder> orders = await task.WaitAsync(TestTimeout);
+        OpenOrder openOrder = Assert.Single(orders);
+
+        Assert.Equal(0m, openOrder.RemainingQuantity);
+    }
+
+    [Fact]
+    public async Task ExecDetails_OptionsWithTradingClassAndPrimaryExchange_MapsInstrumentFields()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(210);
+
+        var contract = new Contract
+        {
+            Symbol = "SPX",
+            SecType = "OPT",
+            LocalSymbol = "SPX  270115C4800",
+            ConId = 55555,
+            TradingClass = "SPX",
+            PrimaryExch = "ARCA",
+            LastTradeDateOrContractMonth = "20270115",
+            Strike = 4800,
+            Right = "C",
+            Multiplier = "100",
+            Currency = "USD",
+        };
+        var execution = new Execution
+        {
+            PermId = 1,
+            OrderId = 1,
+            ExecId = "spx-exec",
+            Time = "20240601 10:00:00",
+            Shares = 1,
+            Price = 50,
+            Side = "BOT",
+        };
+
+        wrapper.execDetails(210, contract, execution);
+        wrapper.execDetailsEnd(210);
+
+        IReadOnlyList<Trade> trades = await task.WaitAsync(TestTimeout);
+        Trade trade = Assert.Single(trades);
+
+        Assert.NotNull(trade.Instrument);
+        Assert.Equal("SPX", trade.Instrument.TradingClass);
+        Assert.Equal("ARCA", trade.Instrument.PrimaryExchange);
+    }
+
+    [Fact]
+    public async Task ExecDetails_NullContract_ProducesDefaultInstrumentWithEmptyTradingClass()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(220);
+
+        var execution = new Execution
+        {
+            PermId = 1,
+            OrderId = 1,
+            ExecId = "null-contract",
+            Time = "20240601 10:00:00",
+            Shares = 1,
+            Price = 1,
+            Side = "BOT",
+        };
+
+        wrapper.execDetails(220, null!, execution);
+        wrapper.execDetailsEnd(220);
+
+        IReadOnlyList<Trade> trades = await task.WaitAsync(TestTimeout);
+        Trade trade = Assert.Single(trades);
+
+        Assert.NotNull(trade.Instrument);
+        Assert.Equal(string.Empty, trade.Instrument.TradingClass);
+        Assert.Equal(string.Empty, trade.Instrument.PrimaryExchange);
     }
 }
 }

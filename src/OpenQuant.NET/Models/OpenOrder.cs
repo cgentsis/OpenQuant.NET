@@ -23,6 +23,21 @@ public sealed record OpenOrder
     /// <summary>Gets the timestamp when the order was submitted.</summary>
     public required DateTimeOffset SubmittedAt { get; init; }
 
+    /// <summary>Gets the Interactive Brokers account identifier for this order.</summary>
+    public required string AccountId { get; init; }
+
+    /// <summary>Gets the order side ("BUY" or "SELL").</summary>
+    public required string Action { get; init; }
+
+    /// <summary>Gets the TWS <c>OpenClose</c> field (e.g. "O" for open, "C" for close), or <c>null</c> when not applicable.</summary>
+    public string? OpenClose { get; init; }
+
+    /// <summary>Gets the quantity already filled.</summary>
+    public required decimal FilledQuantity { get; init; }
+
+    /// <summary>Gets the remaining quantity to be filled (TotalQuantity minus FilledQuantity).</summary>
+    public required decimal RemainingQuantity { get; init; }
+
     /// <summary>Gets the contract identity and option-specific fields that disambiguate distinct instruments sharing the same root symbol.</summary>
     public required Instrument Instrument { get; init; }
 }

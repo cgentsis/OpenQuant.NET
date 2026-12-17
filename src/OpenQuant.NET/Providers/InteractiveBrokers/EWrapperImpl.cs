@@ -41,7 +41,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     private static readonly string[] ExecutionTimeFormats =
     {
         "yyyyMMdd HH:mm:ss",
+        "yyyyMMdd  HH:mm:ss",
         "yyyyMMdd HH:mm:ss.FFFFFFF",
+        "yyyyMMdd  HH:mm:ss.FFFFFFF",
     };
 
     private readonly Lock _lock = new();
@@ -298,6 +300,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 UnrealizedPnL = ToDecimal(unrealizedPNL),
                 RealizedPnL = ToDecimal(realizedPNL),
                 Currency = NonEmpty(contract?.Currency) ?? _accountCurrency,
+                AccountId = NonEmpty(accountName) ?? _primaryAccount ?? string.Empty,
                 Instrument = ResolveInstrument(contract),
             });
         }
@@ -354,6 +357,11 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
                 // IB does not supply the submission time in this callback; record when it was observed.
                 SubmittedAt = DateTimeOffset.UtcNow,
+                AccountId = NonEmpty(order?.Account) ?? string.Empty,
+                Action = NonEmpty(order?.Action) ?? string.Empty,
+                OpenClose = NonEmpty(order?.OpenClose),
+                FilledQuantity = ToDecimal(order?.FilledQuantity ?? 0),
+                RemainingQuantity = ComputeRemainingQuantity(order),
                 Instrument = ResolveInstrument(contract),
             });
         }
@@ -401,7 +409,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             }
 
             // Populate ExecutionLotsState for GetExecutionLotsAsync callers.
-            foreach (ExecutionLotsState lotsState in _executionLots.Values)
+            if (_executionLots.TryGetValue(reqId, out ExecutionLotsState? lotsState))
             {
                 lotsState.ExecutionFills.Add(new ExecutionFill
                 {
@@ -683,6 +691,19 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
+    /// Computes the remaining quantity for an order, clamped to non-negative.
+    /// IB does not expose RemainingQuantity; it must be derived from TotalQuantity - FilledQuantity.
+    /// </summary>
+    /// <param name="order">The IB order, which may be null.</param>
+    /// <returns>The remaining quantity, never negative.</returns>
+    private static decimal ComputeRemainingQuantity(Order? order)
+    {
+        decimal total = ToDecimal(order?.TotalQuantity ?? 0);
+        decimal filled = ToDecimal(order?.FilledQuantity ?? 0);
+        return total > filled ? total - filled : 0m;
+    }
+
+    /// <summary>
     /// Determines whether an IB error code is an informational notice rather than a failure.
     /// </summary>
     /// <param name="errorCode">The IB error code.</param>
@@ -780,6 +801,8 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 ConId = 0,
                 LocalSymbol = string.Empty,
                 Exchange = string.Empty,
+                TradingClass = string.Empty,
+                PrimaryExchange = string.Empty,
             };
         }
 
@@ -794,6 +817,8 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             Right = NonEmpty(contract.Right),
             Multiplier = NonEmpty(contract.Multiplier),
             Currency = NonEmpty(contract.Currency),
+            TradingClass = NonEmpty(contract.TradingClass),
+            PrimaryExchange = NonEmpty(contract.PrimaryExch),
         };
     }
 

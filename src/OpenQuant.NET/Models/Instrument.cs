@@ -35,4 +35,10 @@ public sealed record Instrument
 
     /// <summary>Gets the currency of the instrument (e.g. "USD", "EUR"), or <c>null</c> when not set.</summary>
     public string? Currency { get; init; }
+
+    /// <summary>Gets the trading class for this contract (e.g. "MINI"). Useful for futures and index options that share the same symbol across different contract months.</summary>
+    public string? TradingClass { get; init; }
+
+    /// <summary>Gets the primary exchange identifier (e.g. "ARCA", "SMART"). Helps disambiguate underlyings given the API has no underlying-conid property.</summary>
+    public string? PrimaryExchange { get; init; }
 }
