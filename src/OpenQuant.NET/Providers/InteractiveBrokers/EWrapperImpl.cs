@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using IBApi;
 using OpenQuant.Models;
 
 #pragma warning disable SA1214 // Readonly fields should appear before non-readonly fields — natural grouping of related fields takes precedence
+#pragma warning disable SA1204 // Static and instance helpers are grouped by purpose rather than access modifier
 
 namespace OpenQuant.Providers.InteractiveBrokers;
 
@@ -52,9 +54,10 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     private readonly Dictionary<int, ExecutionLotsState> _executionLots = new();
     private readonly Dictionary<string, CommissionReport> _pendingCommissions = new();
     private readonly List<string> _managedAccounts = new();
-    private readonly List<OpenOrder> _openOrders = new();
     private HoldingsState? _holdings;
-    private TaskCompletionSource<IReadOnlyList<OpenOrder>>? _openOrdersCompletion;
+    private OpenOrdersState? _openOrdersState;
+    private OpenOrdersState? _drainingOpenOrdersState;
+    private TaskCompletionSource<bool>? _drainTask;
     private TaskCompletionSource<bool> _apiReady = CreateApiReadySource();
     private string _accountCurrency = "USD";
     private string _primaryAccount = string.Empty;
@@ -130,6 +133,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 // Specific request error — fail only the request registered under this id.
                 bool failed = FailAccountSummary(id, exception);
                 failed |= FailTrades(id, exception);
+                failed |= FailExecutions(id, exception);
 
                 if (!failed)
                 {
@@ -285,20 +289,36 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            if (_holdings is null)
+            if (_holdings is not { } state)
             {
                 Console.Error.WriteLine($"[IB] updatePortfolio for account '{accountName}' with no pending holdings request.");
                 return;
             }
 
-            _holdings.Holdings.Add(new PortfolioHolding
+            if (!MatchesAccount(state.AccountId, accountName))
+            {
+                Console.Error.WriteLine($"[IB] ignored updatePortfolio for account '{accountName}' because request is scoped to '{state.AccountId}'.");
+                return;
+            }
+
+            if (!TryToDecimal(position, out decimal quantity)
+                || !TryToDecimal(averageCost, out decimal averagePrice)
+                || !TryToDecimal(marketPrice, out decimal price)
+                || !TryToDecimal(unrealizedPNL, out decimal unrealized)
+                || !TryToDecimal(realizedPNL, out decimal realized))
+            {
+                FailHoldingsStateLocked(state, "IB portfolio update contained a non-numeric quantity, price, or P&L value.");
+                return;
+            }
+
+            state.Holdings.Add(new PortfolioHolding
             {
                 Symbol = ResolveSymbol(contract),
-                Quantity = ToDecimal(position),
-                AveragePrice = ToDecimal(averageCost),
-                MarketPrice = ToDecimal(marketPrice),
-                UnrealizedPnL = ToDecimal(unrealizedPNL),
-                RealizedPnL = ToDecimal(realizedPNL),
+                Quantity = quantity,
+                AveragePrice = averagePrice,
+                MarketPrice = price,
+                UnrealizedPnL = unrealized,
+                RealizedPnL = realized,
                 Currency = NonEmpty(contract?.Currency) ?? _accountCurrency,
                 AccountId = NonEmpty(accountName) ?? _primaryAccount ?? string.Empty,
                 Instrument = ResolveInstrument(contract),
@@ -311,20 +331,25 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            if (!string.IsNullOrWhiteSpace(account))
-            {
-                _primaryAccount = account;
-            }
-
-            if (_holdings is null)
+            if (_holdings is not { } state)
             {
                 Console.Error.WriteLine($"[IB] accountDownloadEnd for account '{account}' with no pending holdings request.");
                 return;
             }
 
-            HoldingsState state = _holdings;
+            if (!MatchesAccount(state.AccountId, account))
+            {
+                Console.Error.WriteLine($"[IB] ignored accountDownloadEnd for account '{account}' because request is scoped to '{state.AccountId}'.");
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(account))
+            {
+                _primaryAccount = account;
+            }
+
             _holdings = null;
-            state.Completion.TrySetResult(state.Holdings.AsReadOnly());
+            state.Complete();
         }
     }
 
@@ -333,9 +358,64 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            if (_openOrdersCompletion is null)
+            // Accept late callbacks for the abandoned (draining) generation.
+            if (_drainingOpenOrdersState is { } drainState)
+            {
+                string drainCallbackAccount = NonEmpty(order?.Account) ?? string.Empty;
+                if (!MatchesAccount(drainState.AccountId, drainCallbackAccount))
+                {
+                    Console.Error.WriteLine($"[IB] ignored openOrder {orderId} for account '{drainCallbackAccount}' because drain request is scoped to '{drainState.AccountId}'.");
+                    return;
+                }
+
+                if (!TryToDecimal(order?.TotalQuantity ?? 0, out decimal drainQuantity)
+                    || !TryConvertUnsetFilledQuantity(order?.FilledQuantity ?? 0, out decimal drainFilledQuantity))
+                {
+                    drainState.Error = new InvalidOperationException($"IB open order {orderId} contained a non-numeric quantity.");
+                    return;
+                }
+
+                int drainResolvedId = orderId;
+                if (drainResolvedId <= 0 && order?.PermId > 0)
+                {
+                    drainResolvedId = order.PermId;
+                }
+
+                drainState.Orders.Add(new OpenOrder
+                {
+                    OrderId = drainResolvedId,
+                    Symbol = ResolveSymbol(contract),
+                    Quantity = drainQuantity,
+                    LimitPrice = order is not null && TryConvertPrice(order.LmtPrice, out decimal drainLimitPrice) ? drainLimitPrice : null,
+                    Status = NonEmpty(orderState?.Status) ?? "Unknown",
+                    SubmittedAt = DateTimeOffset.UtcNow,
+                    AccountId = drainCallbackAccount,
+                    Action = NonEmpty(order?.Action) ?? string.Empty,
+                    OpenClose = NonEmpty(order?.OpenClose),
+                    FilledQuantity = drainFilledQuantity,
+                    RemainingQuantity = ComputeRemainingQuantity(drainQuantity, drainFilledQuantity),
+                    Instrument = ResolveInstrument(contract),
+                });
+                return;
+            }
+
+            if (_openOrdersState is not { } state)
             {
                 Console.Error.WriteLine($"[IB] openOrder {orderId} with no pending open orders request.");
+                return;
+            }
+
+            string callbackAccount = NonEmpty(order?.Account) ?? string.Empty;
+            if (!MatchesAccount(state.AccountId, callbackAccount))
+            {
+                Console.Error.WriteLine($"[IB] ignored openOrder {orderId} for account '{callbackAccount}' because request is scoped to '{state.AccountId}'.");
+                return;
+            }
+
+            if (!TryToDecimal(order?.TotalQuantity ?? 0, out decimal quantity)
+                || !TryConvertUnsetFilledQuantity(order?.FilledQuantity ?? 0, out decimal filledQuantity))
+            {
+                state.Error = new InvalidOperationException($"IB open order {orderId} contained a non-numeric quantity.");
                 return;
             }
 
@@ -347,21 +427,21 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 resolvedId = order.PermId;
             }
 
-            _openOrders.Add(new OpenOrder
+            state.Orders.Add(new OpenOrder
             {
                 OrderId = resolvedId,
                 Symbol = ResolveSymbol(contract),
-                Quantity = ToDecimal(order?.TotalQuantity ?? 0),
+                Quantity = quantity,
                 LimitPrice = order is not null && TryConvertPrice(order.LmtPrice, out decimal limitPrice) ? limitPrice : null,
                 Status = NonEmpty(orderState?.Status) ?? "Unknown",
 
                 // IB does not supply the submission time in this callback; record when it was observed.
                 SubmittedAt = DateTimeOffset.UtcNow,
-                AccountId = NonEmpty(order?.Account) ?? string.Empty,
+                AccountId = callbackAccount,
                 Action = NonEmpty(order?.Action) ?? string.Empty,
                 OpenClose = NonEmpty(order?.OpenClose),
-                FilledQuantity = ToDecimal(order?.FilledQuantity ?? 0),
-                RemainingQuantity = ComputeRemainingQuantity(order),
+                FilledQuantity = filledQuantity,
+                RemainingQuantity = ComputeRemainingQuantity(quantity, filledQuantity),
                 Instrument = ResolveInstrument(contract),
             });
         }
@@ -372,16 +452,25 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            if (_openOrdersCompletion is null)
+            // Complete the drain if one is in progress — late callbacks for the abandoned
+            // generation stop arriving once the drain completes.
+            if (_drainingOpenOrdersState is { } drainState)
+            {
+                _drainingOpenOrdersState = null;
+                drainState.Complete();
+                _drainTask?.TrySetResult(true);
+                _drainTask = null;
+                return;
+            }
+
+            if (_openOrdersState is not { } state)
             {
                 // May arrive after the client abandons the request and cancels locally.
                 return;
             }
 
-            TaskCompletionSource<IReadOnlyList<OpenOrder>> completion = _openOrdersCompletion;
-            _openOrdersCompletion = null;
-            completion.TrySetResult(new List<OpenOrder>(_openOrders).AsReadOnly());
-            _openOrders.Clear();
+            _openOrdersState = null;
+            state.Complete();
         }
     }
 
@@ -390,54 +479,95 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
+            if (!TryToDecimal(execution.Shares, out decimal shares)
+                || !TryToDecimal(execution.Price, out decimal price)
+                || !TryToDecimal(execution.CumQty, out decimal cumulativeQuantity)
+                || !TryToDecimal(execution.AvgPrice, out decimal averagePrice))
+            {
+                var error = new InvalidOperationException($"IB execution '{execution.ExecId}' contained a non-numeric quantity or price.");
+                if (_trades.ContainsKey(reqId))
+                {
+                    FailTrades(reqId, error);
+                }
+
+                if (_executionLots.ContainsKey(reqId))
+                {
+                    FailExecutions(reqId, error);
+                }
+
+                return;
+            }
+
+            string execId = execution.ExecId ?? string.Empty;
+            string callbackAccount = NonEmpty(execution.AcctNumber) ?? string.Empty;
+            DateTimeOffset? executionTime = ParseExecutionTime(execution.Time);
+
             // Populate TradesState for GetTradesAsync callers.
             if (_trades.TryGetValue(reqId, out TradesState? tradesState))
             {
-                tradesState.Trades.Add(new Trade
+                if (!MatchesAccount(tradesState.AccountId, callbackAccount))
                 {
-                    // IB has no dedicated integer execution id. PermId is the stable per-order id, while
-                    // ExecId remains the execution-level unique key.
-                    TradeId = execution.PermId != 0 ? execution.PermId : execution.OrderId,
-                    ExecId = execution.ExecId ?? string.Empty,
-                    Symbol = ResolveSymbol(contract),
-                    Quantity = ToDecimal(execution.Shares),
-                    Price = ToDecimal(execution.Price),
-                    ExecutionTime = ParseExecutionTime(execution.Time),
-                    Side = NonEmpty(execution.Side) ?? "Unknown",
-                    Instrument = ResolveInstrument(contract),
-                });
+                    Console.Error.WriteLine($"[IB] ignored execution '{execId}' for account '{callbackAccount}' because request is scoped to '{tradesState.AccountId}'.");
+                }
+                else
+                {
+                    tradesState.Trades.Add(new Trade
+                    {
+                        // IB has no dedicated integer execution id. PermId is the stable per-order id, while
+                        // ExecId remains the execution-level unique key.
+                        TradeId = execution.PermId != 0 ? execution.PermId : execution.OrderId,
+                        ExecId = execId,
+                        AccountId = callbackAccount,
+                        Symbol = ResolveSymbol(contract),
+                        Quantity = shares,
+                        Price = price,
+                        ExecutionTime = executionTime,
+                        Side = NonEmpty(execution.Side) ?? "Unknown",
+                        Instrument = ResolveInstrument(contract),
+                    });
+                }
             }
 
-            // Populate ExecutionLotsState for GetExecutionLotsAsync callers.
+            // Populate ExecutionLotsState for GetExecutionsAsync callers.
             if (_executionLots.TryGetValue(reqId, out ExecutionLotsState? lotsState))
             {
-                lotsState.ExecutionFills.Add(new ExecutionFill
+                if (!MatchesAccount(lotsState.AccountId, callbackAccount))
                 {
-                    OrderId = execution.OrderId,
-                    PermId = execution.PermId,
-                    ClientId = execution.ClientId,
-                    ExecId = execution.ExecId ?? string.Empty,
-                    Time = ParseExecutionTime(execution.Time),
-                    Account = NonEmpty(execution.AcctNumber) ?? string.Empty,
-                    Exchange = NonEmpty(execution.Exchange) ?? string.Empty,
-                    Side = NonEmpty(execution.Side) ?? string.Empty,
-                    Quantity = ToDecimal(execution.Shares),
-                    Price = ToDecimal(execution.Price),
-                    CumulativeQuantity = ToDecimal(execution.CumQty),
-                    AveragePrice = ToDecimal(execution.AvgPrice),
-                    Symbol = ResolveSymbol(contract),
-                    Instrument = ResolveInstrument(contract),
-                    Commission = 0m,
-                    CommissionCurrency = string.Empty,
-                    RealizedPnL = 0m,
-                    Yield = 0m,
-                    YieldRedemptionDate = 0,
-                    ModelCode = NonEmpty(execution.ModelCode) ?? string.Empty,
-                    OrderReference = NonEmpty(execution.OrderRef) ?? string.Empty,
-                    EconomicValueRule = execution.EvRule,
-                    EconomicValueMultiplier = execution.EvMultiplier,
-                    LastLiquidity = execution.LastLiquidity?.ToString() ?? string.Empty,
-                });
+                    Console.Error.WriteLine($"[IB] ignored execution fill '{execId}' for account '{callbackAccount}' because request is scoped to '{lotsState.AccountId}'.");
+                }
+                else
+                {
+                    // Apply a commission that arrived before execDetails for this ExecId.
+                    _pendingCommissions.Remove(execId, out CommissionReport? buffered);
+
+                    lotsState.ExecutionFills.Add(new ExecutionFill
+                    {
+                        OrderId = execution.OrderId,
+                        PermId = execution.PermId,
+                        ClientId = execution.ClientId,
+                        ExecId = execId,
+                        Time = executionTime,
+                        Account = callbackAccount,
+                        Exchange = NonEmpty(execution.Exchange) ?? string.Empty,
+                        Side = NonEmpty(execution.Side) ?? string.Empty,
+                        Quantity = shares,
+                        Price = price,
+                        CumulativeQuantity = cumulativeQuantity,
+                        AveragePrice = averagePrice,
+                        Symbol = ResolveSymbol(contract),
+                        Instrument = ResolveInstrument(contract),
+                        Commission = buffered is null ? 0m : ToDecimal(buffered.Commission),
+                        CommissionCurrency = NonEmpty(buffered?.Currency) ?? string.Empty,
+                        RealizedPnL = buffered is null ? 0m : ToDecimal(buffered.RealizedPNL),
+                        Yield = buffered is null ? 0m : ToDecimal(buffered.Yield),
+                        YieldRedemptionDate = buffered?.YieldRedemptionDate ?? 0,
+                        ModelCode = NonEmpty(execution.ModelCode) ?? string.Empty,
+                        OrderReference = NonEmpty(execution.OrderRef) ?? string.Empty,
+                        EconomicValueRule = execution.EvRule,
+                        EconomicValueMultiplier = execution.EvMultiplier,
+                        LastLiquidity = execution.LastLiquidity?.ToString() ?? string.Empty,
+                    });
+                }
             }
         }
     }
@@ -454,9 +584,10 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 return;
             }
 
-            // Handle execution lots request completion.
+            // Handle execution fills request completion.
             if (_executionLots.Remove(reqId, out ExecutionLotsState? lotsState))
             {
+                ApplyBufferedCommissionsLocked(lotsState);
                 lotsState.Completion.TrySetResult(lotsState.ExecutionFills.AsReadOnly());
             }
         }
@@ -468,23 +599,26 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         lock (_lock)
         {
             string execId = commissionReport.ExecId ?? string.Empty;
+            bool applied = false;
 
-            // If an execution lots request is pending, apply the commission immediately.
-            ExecutionFill? target = _executionLots.Values
-                .SelectMany(s => s.ExecutionFills)
-                .FirstOrDefault(f => string.Equals(f.ExecId, execId, StringComparison.Ordinal));
-
-            if (target != null)
+            // Commission reports are not correlated by reqId. Apply to every pending fill with
+            // this ExecId, then buffer unmatched reports for a later execDetails callback.
+            // Snapshot the lists because replacing a fill increments the list version.
+            IEnumerable<(ExecutionLotsState State, ExecutionFill[] Fills)> snapshots = _executionLots.Values
+                .Select(state => (state, state.ExecutionFills.ToArray()));
+            foreach ((ExecutionLotsState state, ExecutionFill[] fills) in snapshots)
             {
-                target.Commission = ToDecimal(commissionReport.Commission);
-                target.CommissionCurrency = NonEmpty(commissionReport.Currency) ?? string.Empty;
-                target.RealizedPnL = ToDecimal(commissionReport.RealizedPNL);
-                target.Yield = ToDecimal(commissionReport.Yield);
-                target.YieldRedemptionDate = commissionReport.YieldRedemptionDate;
+                for (int index = 0; index < fills.Length; index++)
+                {
+                    if (string.Equals(fills[index].ExecId, execId, StringComparison.Ordinal))
+                    {
+                        state.ExecutionFills[index] = WithCommission(fills[index], commissionReport);
+                        applied = true;
+                    }
+                }
             }
 
-            // Otherwise buffer it in case the execDetails callback already ran.
-            if (_executionLots.Count == 0)
+            if (!applied)
             {
                 _pendingCommissions[execId] = commissionReport;
             }
@@ -529,8 +663,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <summary>
     /// Registers a pending holdings request, completed by the account update download.
     /// </summary>
+    /// <param name="accountId">Account to accept, or <c>null</c> to accept all accounts.</param>
     /// <returns>A task completed by <c>accountDownloadEnd</c>.</returns>
-    internal Task<IReadOnlyList<PortfolioHolding>> RequestHoldingsAsync()
+    internal Task<IReadOnlyList<PortfolioHolding>> RequestHoldingsAsync(string? accountId = null)
     {
         lock (_lock)
         {
@@ -539,7 +674,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 previous.Completion.TrySetException(new InvalidOperationException("A holdings request is already pending."));
             }
 
-            var state = new HoldingsState();
+            var state = new HoldingsState(accountId);
             _holdings = state;
             return state.Completion.Task;
         }
@@ -563,33 +698,68 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <summary>
     /// Registers a pending open orders request.
     /// </summary>
+    /// <param name="accountId">Account to accept, or <c>null</c> to accept all accounts.</param>
     /// <returns>A task completed by <c>openOrderEnd</c>.</returns>
-    internal Task<IReadOnlyList<OpenOrder>> RequestOpenOrdersAsync()
+    internal Task<IReadOnlyList<OpenOrder>> RequestOpenOrdersAsync(string? accountId = null)
     {
         lock (_lock)
         {
-            _openOrdersCompletion?.TrySetException(new InvalidOperationException("An open orders request is already pending."));
-            _openOrders.Clear();
+            if (_openOrdersState is { } previous)
+            {
+                previous.Completion.TrySetException(new InvalidOperationException("An open orders request is already pending."));
+            }
 
-            var completion = new TaskCompletionSource<IReadOnlyList<OpenOrder>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _openOrdersCompletion = completion;
-            return completion.Task;
+            var state = new OpenOrdersState(accountId);
+            _openOrdersState = state;
+            return state.Completion.Task;
         }
     }
 
     /// <summary>
-    /// Removes the pending open orders request and cancels its task.
+    /// Moves the active open-orders request into a draining generation. The caller's original task is
+    /// left pending so a cancelled/timed-out caller can observe its own token, while late callbacks are
+    /// absorbed until <c>openOrderEnd</c>, a fatal failure, or an explicit drain timeout.
     /// </summary>
-    internal void AbandonOpenOrdersRequest()
+    /// <returns>A task that completes when the drain finishes.</returns>
+    internal Task AbandonOpenOrdersRequest()
     {
         lock (_lock)
         {
-            if (_openOrdersCompletion is { } completion)
+            if (_drainingOpenOrdersState is not null)
             {
-                _openOrdersCompletion = null;
-                _openOrders.Clear();
-                completion.TrySetCanceled();
+                return _drainTask?.Task ?? Task.CompletedTask;
             }
+
+            if (_openOrdersState is { } state)
+            {
+                _drainingOpenOrdersState = state;
+                _drainTask = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _openOrdersState = null;
+                return _drainTask.Task;
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// Forces a timed-out open-orders drain to complete so request serialization cannot hang forever.
+    /// Late callbacks after this point are no longer associated with the abandoned generation.
+    /// </summary>
+    /// <param name="exception">The timeout/failure to surface to the abandoned request.</param>
+    internal void FailOpenOrdersDrain(Exception exception)
+    {
+        lock (_lock)
+        {
+            if (_drainingOpenOrdersState is not { } drainState)
+            {
+                return;
+            }
+
+            _drainingOpenOrdersState = null;
+            _drainTask?.TrySetResult(true);
+            _drainTask = null;
+            drainState.Completion.TrySetException(exception);
         }
     }
 
@@ -597,8 +767,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Registers a pending executions (trades) request.
     /// </summary>
     /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <param name="accountId">Account to accept, or <c>null</c> to accept all accounts.</param>
     /// <returns>A task completed by <c>execDetailsEnd</c> or faulted by an error callback.</returns>
-    internal Task<IReadOnlyList<Trade>> RequestTradesAsync(int reqId)
+    internal Task<IReadOnlyList<Trade>> RequestTradesAsync(int reqId, string? accountId = null)
     {
         lock (_lock)
         {
@@ -607,7 +778,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 existing.Completion.TrySetException(new InvalidOperationException($"Trades request {reqId} is already pending."));
             }
 
-            var state = new TradesState();
+            var state = new TradesState(accountId);
             _trades[reqId] = state;
             return state.Completion.Task;
         }
@@ -629,37 +800,57 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <summary>
-    /// Registers a pending execution lots request.
+    /// Registers a pending executions request.
     /// </summary>
     /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <param name="accountId">Account to accept, or <c>null</c> to accept all accounts.</param>
     /// <returns>A task completed by <c>execDetailsEnd</c> or faulted by an error callback.</returns>
-    internal Task<IReadOnlyList<ExecutionFill>> RequestExecutionLotsAsync(int reqId)
+    internal Task<IReadOnlyList<ExecutionFill>> RequestExecutionsAsync(int reqId, string? accountId = null)
     {
         lock (_lock)
         {
             if (_executionLots.Remove(reqId, out ExecutionLotsState? existing))
             {
-                existing.Completion.TrySetException(new InvalidOperationException($"Execution lots request {reqId} is already pending."));
+                existing.Completion.TrySetException(new InvalidOperationException($"Execution fills request {reqId} is already pending."));
             }
 
-            var state = new ExecutionLotsState();
+            var state = new ExecutionLotsState(accountId);
             _executionLots[reqId] = state;
             return state.Completion.Task;
         }
     }
 
     /// <summary>
-    /// Removes a pending execution lots request and cancels its task.
+    /// Removes a pending executions request and cancels its task.
     /// </summary>
     /// <param name="reqId">The request identifier to abandon.</param>
-    internal void AbandonExecutionLotsRequest(int reqId)
+    internal void AbandonExecutionsRequest(int reqId)
     {
         lock (_lock)
         {
             if (_executionLots.Remove(reqId, out ExecutionLotsState? state))
             {
                 state.Completion.TrySetCanceled();
+
+                // Remove only the commissions associated with this abandoned request's fills.
+                // Do not clear _pendingCommissions entirely — other pending lots requests may
+                // still need those buffered commissions.
+                foreach (ExecutionFill fill in state.ExecutionFills)
+                {
+                    _pendingCommissions.Remove(fill.ExecId, out _);
+                }
             }
+        }
+    }
+
+    /// <summary>
+    /// Discards commission reports that never matched an execution fill. Used on disposal.
+    /// </summary>
+    internal void ClearBufferedCommissions()
+    {
+        lock (_lock)
+        {
+            _pendingCommissions.Clear();
         }
     }
 
@@ -681,7 +872,16 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Starts a new API readiness cycle. Call before connecting, because TWS only sends
     /// <c>nextValidId</c> once per connection.
     /// </summary>
-    internal void ResetApiReady() => Volatile.Write(ref _apiReady, CreateApiReadySource());
+    internal void ResetApiReady()
+    {
+        lock (_lock)
+        {
+            // A fatal error from the previous connection must not poison the next readiness wait.
+            _lastError = null;
+        }
+
+        Volatile.Write(ref _apiReady, CreateApiReadySource());
+    }
 
     /// <summary>
     /// Creates the notifier used for one connection's API readiness.
@@ -694,14 +894,11 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Computes the remaining quantity for an order, clamped to non-negative.
     /// IB does not expose RemainingQuantity; it must be derived from TotalQuantity - FilledQuantity.
     /// </summary>
-    /// <param name="order">The IB order, which may be null.</param>
+    /// <param name="total">The validated total quantity.</param>
+    /// <param name="filled">The validated filled quantity.</param>
     /// <returns>The remaining quantity, never negative.</returns>
-    private static decimal ComputeRemainingQuantity(Order? order)
-    {
-        decimal total = ToDecimal(order?.TotalQuantity ?? 0);
-        decimal filled = ToDecimal(order?.FilledQuantity ?? 0);
-        return total > filled ? total - filled : 0m;
-    }
+    private static decimal ComputeRemainingQuantity(decimal total, decimal filled) =>
+        total > filled ? total - filled : 0m;
 
     /// <summary>
     /// Determines whether an IB error code is an informational notice rather than a failure.
@@ -710,6 +907,77 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <returns><c>true</c> when the code only needs to be logged.</returns>
     private static bool IsInformational(int errorCode) =>
         (errorCode >= 2100 && errorCode < 2200) || errorCode is 10167 or 10168 or 10197;
+
+    /// <summary>
+    /// Determines whether a callback belongs to the requested account scope.
+    /// </summary>
+    /// <param name="requestedAccount">Requested account, or <c>null</c> for all accounts.</param>
+    /// <param name="callbackAccount">Account reported by IB.</param>
+    /// <returns><c>true</c> when the callback should be accepted.</returns>
+    private static bool MatchesAccount(string? requestedAccount, string? callbackAccount) =>
+        string.IsNullOrWhiteSpace(requestedAccount)
+        || string.Equals(requestedAccount, callbackAccount, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Creates a fill with commission values from a report without mutating a published record.
+    /// </summary>
+    /// <param name="fill">The original fill.</param>
+    /// <param name="report">The commission report.</param>
+    /// <returns>A new fill carrying the commission data.</returns>
+    private static ExecutionFill WithCommission(ExecutionFill fill, CommissionReport report) =>
+        fill with
+        {
+            Commission = ToDecimal(report.Commission),
+            CommissionCurrency = NonEmpty(report.Currency) ?? string.Empty,
+            RealizedPnL = ToDecimal(report.RealizedPNL),
+            Yield = ToDecimal(report.Yield),
+            YieldRedemptionDate = report.YieldRedemptionDate,
+        };
+
+    /// <summary>
+    /// Fails a holdings state after an invalid required numeric value. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending holdings state.</param>
+    /// <param name="detail">The failure detail.</param>
+    private void FailHoldingsStateLocked(HoldingsState state, string detail)
+    {
+        _holdings = null;
+        state.Completion.TrySetException(new InvalidOperationException(detail));
+    }
+
+    /// <summary>
+    /// Applies buffered commissions to the fills of one request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The completed executions state.</param>
+    private void ApplyBufferedCommissionsLocked(ExecutionLotsState state)
+    {
+        for (int index = 0; index < state.ExecutionFills.Count; index++)
+        {
+            ExecutionFill fill = state.ExecutionFills[index];
+            if (_pendingCommissions.Remove(fill.ExecId, out CommissionReport? report))
+            {
+                state.ExecutionFills[index] = WithCommission(fill, report);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Converts an open order's filled quantity, treating IB's <see cref="double.MaxValue"/>
+    /// "not set" sentinel as zero while rejecting other non-numeric values.
+    /// </summary>
+    /// <param name="raw">The raw quantity from the IB order.</param>
+    /// <param name="value">The converted quantity.</param>
+    /// <returns><c>true</c> when the quantity is usable.</returns>
+    private static bool TryConvertUnsetFilledQuantity(double raw, out decimal value)
+    {
+        if (!double.IsInfinity(raw) && raw >= double.MaxValue)
+        {
+            value = 0m;
+            return true;
+        }
+
+        return TryToDecimal(raw, out value);
+    }
 
     /// <summary>
     /// Converts an IB optional price to a decimal, treating the library sentinels as "not set".
@@ -744,15 +1012,17 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         && Math.Abs(value) <= MaxDecimalMagnitude;
 
     /// <summary>
-    /// Converts an IB double to a decimal without overflowing on non-finite values.
+    /// Attempts to convert an IB double to a decimal without overflowing on non-finite values.
     /// </summary>
     /// <param name="value">The IB value.</param>
-    /// <returns>The decimal value, or zero when the input is not representable.</returns>
-    private static decimal ToDecimal(double value)
+    /// <param name="result">The converted value when successful.</param>
+    /// <returns><c>true</c> when the value is representable as a decimal.</returns>
+    private static bool TryToDecimal(double value, out decimal result)
     {
         if (!IsConvertible(value))
         {
-            return 0m;
+            result = 0m;
+            return false;
         }
 
         // Writing the shortest round-trippable form first removes binary floating point noise
@@ -761,10 +1031,17 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             value.ToString(CultureInfo.InvariantCulture),
             NumberStyles.Float,
             CultureInfo.InvariantCulture,
-            out decimal parsed)
-            ? parsed
-            : 0m;
+            out result);
     }
+
+    /// <summary>
+    /// Converts an optional IB double to a decimal. Required quantities and prices use
+    /// <see cref="TryToDecimal"/> so invalid values never masquerade as real zeros.
+    /// </summary>
+    /// <param name="value">The IB value.</param>
+    /// <returns>The decimal value, or zero when the optional input is not representable.</returns>
+    private static decimal ToDecimal(double value) =>
+        TryToDecimal(value, out decimal result) ? result : 0m;
 
     /// <summary>
     /// Resolves a display symbol from a contract.
@@ -830,11 +1107,11 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     /// <summary>
-    /// Parses an IB execution timestamp, which is TWS‑local time without an offset.
+    /// Parses an IB execution timestamp, which is TWS-local time without an offset.
     /// </summary>
     /// <param name="raw">The raw execution time string.</param>
-    /// <returns>The parsed timestamp, or <see cref="DateTimeOffset.MinValue"/> when unparseable.</returns>
-    private static DateTimeOffset ParseExecutionTime(string? raw)
+    /// <returns>The parsed timestamp, or <c>null</c> when unparseable.</returns>
+    private static DateTimeOffset? ParseExecutionTime(string? raw)
     {
         if (!string.IsNullOrWhiteSpace(raw)
             && DateTimeOffset.TryParseExact(raw, ExecutionTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out DateTimeOffset parsed))
@@ -842,9 +1119,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             return parsed;
         }
 
-        // Do not invent a timestamp; MinValue signals "unknown" to the caller.
+        // Do not invent a timestamp; null is the explicit "unknown" value.
         Console.Error.WriteLine($"[IB] could not parse execution time '{raw}'.");
-        return DateTimeOffset.MinValue;
+        return null;
     }
 
     /// <summary>
@@ -889,9 +1166,16 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         _holdings?.Completion.TrySetException(exception);
         _holdings = null;
 
-        _openOrdersCompletion?.TrySetException(exception);
-        _openOrdersCompletion = null;
-        _openOrders.Clear();
+        _openOrdersState?.Completion.TrySetException(exception);
+        _openOrdersState = null;
+
+        if (_drainingOpenOrdersState is { } drainState)
+        {
+            _drainingOpenOrdersState = null;
+            _drainTask?.TrySetResult(true);
+            _drainTask = null;
+            drainState.Completion.TrySetException(exception);
+        }
     }
 
     /// <summary>
@@ -929,6 +1213,23 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <summary>
+    /// Fails a pending executions request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="exception">The exception to surface.</param>
+    /// <returns><c>true</c> when a request was failed.</returns>
+    private bool FailExecutions(int reqId, Exception exception)
+    {
+        if (!_executionLots.Remove(reqId, out ExecutionLotsState? state))
+        {
+            return false;
+        }
+
+        state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
     /// Mutable state for a single account summary request.
     /// </summary>
     private sealed class AccountSummaryState
@@ -950,10 +1251,13 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// </summary>
     private sealed class TradesState
     {
-        public TradesState()
+        public TradesState(string? accountId)
         {
+            AccountId = accountId;
             Completion = new TaskCompletionSource<IReadOnlyList<Trade>>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+
+        public string? AccountId { get; }
 
         public TaskCompletionSource<IReadOnlyList<Trade>> Completion { get; }
 
@@ -961,14 +1265,17 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <summary>
-    /// Mutable state for a single execution lots request.
+    /// Mutable state for a single execution fills request.
     /// </summary>
     private sealed class ExecutionLotsState
     {
-        public ExecutionLotsState()
+        public ExecutionLotsState(string? accountId)
         {
+            AccountId = accountId;
             Completion = new TaskCompletionSource<IReadOnlyList<ExecutionFill>>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+
+        public string? AccountId { get; }
 
         public TaskCompletionSource<IReadOnlyList<ExecutionFill>> Completion { get; }
 
@@ -980,13 +1287,51 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// </summary>
     private sealed class HoldingsState
     {
-        public HoldingsState()
+        public HoldingsState(string? accountId)
         {
+            AccountId = accountId;
             Completion = new TaskCompletionSource<IReadOnlyList<PortfolioHolding>>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+
+        public string? AccountId { get; }
 
         public TaskCompletionSource<IReadOnlyList<PortfolioHolding>> Completion { get; }
 
         public List<PortfolioHolding> Holdings { get; } = new();
+
+        public void Complete() => Completion.TrySetResult(Holdings.AsReadOnly());
+    }
+
+    /// <summary>
+    /// Mutable state and generation token for a single open-orders request. <c>openOrder</c>
+    /// callbacks carry no request id, so only callbacks for the active state instance are accepted.
+    /// Replacing the state on abandon or completion isolates a later snapshot from late callbacks.
+    /// </summary>
+    private sealed class OpenOrdersState
+    {
+        public OpenOrdersState(string? accountId)
+        {
+            AccountId = accountId;
+            Completion = new TaskCompletionSource<IReadOnlyList<OpenOrder>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public string? AccountId { get; }
+
+        public TaskCompletionSource<IReadOnlyList<OpenOrder>> Completion { get; }
+
+        public List<OpenOrder> Orders { get; } = new();
+
+        public Exception? Error { get; set; }
+
+        public void Complete()
+        {
+            if (Error is { } error)
+            {
+                Completion.TrySetException(error);
+                return;
+            }
+
+            Completion.TrySetResult(new List<OpenOrder>(Orders).AsReadOnly());
+        }
     }
 }

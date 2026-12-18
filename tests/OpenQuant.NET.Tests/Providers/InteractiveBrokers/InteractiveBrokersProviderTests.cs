@@ -74,8 +74,8 @@ public class InteractiveBrokersProviderTests
     {
         var trades = new List<Trade>
         {
-            new Trade { TradeId = 0, ExecId = "trade001", Symbol = "AAPL", Quantity = 10, Price = 151m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Buy", Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
-            new Trade { TradeId = 0, ExecId = "trade002", Symbol = "MSFT", Quantity = 5, Price = 255m, ExecutionTime = DateTimeOffset.UtcNow, Side = "Sell", Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
+            new Trade { TradeId = 0, ExecId = "trade001", AccountId = "DU12345", Symbol = "AAPL", Quantity = 10, Price = 151m, ExecutionTime = DateTimeOffset.UtcNow, Side = "BOT", Instrument = new Instrument { SecurityType = "STK", ConId = 12345, LocalSymbol = "AAPL", Exchange = "SMART" } },
+            new Trade { TradeId = 0, ExecId = "trade002", AccountId = "DU12345", Symbol = "MSFT", Quantity = 5, Price = 255m, ExecutionTime = DateTimeOffset.UtcNow, Side = "SLD", Instrument = new Instrument { SecurityType = "STK", ConId = 67890, LocalSymbol = "MSFT", Exchange = "SMART" } },
         };
         var client = new FakeInteractiveBrokersClient(trades: trades);
         var provider = new InteractiveBrokersProvider(client);
@@ -98,6 +98,79 @@ public class InteractiveBrokersProviderTests
     {
         var provider = new InteractiveBrokersProvider(new FakeInteractiveBrokersClient());
         await Assert.ThrowsAsync<ArgumentNullException>(async () => await provider.GetAccountSummaryAsync(null!));
+    }
+
+    [Fact]
+    public async Task GetExecutionsAsync_ForwardsToClient()
+    {
+        var fills = new List<ExecutionFill>
+        {
+            new ExecutionFill
+            {
+                OrderId = 1,
+                PermId = 12345,
+                ClientId = 999,
+                ExecId = "exec001",
+                Time = DateTimeOffset.UtcNow,
+                Account = "DU12345",
+                Exchange = "SMART",
+                Side = "BOT",
+                Quantity = 10m,
+                Price = 151m,
+                CumulativeQuantity = 10m,
+                AveragePrice = 151m,
+                Symbol = "AAPL",
+                Instrument = new Instrument { SecurityType = "STK", ConId = 632325, LocalSymbol = "AAPL", Exchange = "SMART" },
+                Commission = 1.5m,
+                CommissionCurrency = "USD",
+                ModelCode = string.Empty,
+                OrderReference = string.Empty,
+                EconomicValueMultiplier = 1.0,
+                LastLiquidity = "A",
+            },
+        };
+        var client = new FakeInteractiveBrokersClient(executionFills: fills);
+        var provider = new InteractiveBrokersProvider(client);
+
+        var result = await provider.GetExecutionFillsAsync(DummyConnection);
+        Assert.Equal(fills, result);
+    }
+
+    [Fact]
+    public void BuildExecutionFilter_UsesConfiguredAccount()
+    {
+        IBApi.ExecutionFilter filter = InteractiveBrokersClient.BuildExecutionFilter(null, "DU12345");
+
+        Assert.Equal("DU12345", filter.AcctCode);
+    }
+
+    [Fact]
+    public void BuildExecutionFilter_PreservesCallerFilterWithoutMutatingIt()
+    {
+        var original = new IBApi.ExecutionFilter
+        {
+            AcctCode = "DU1",
+            Symbol = "AAPL",
+            SecType = "STK",
+            Side = "B",
+            ClientId = 7,
+        };
+
+        IBApi.ExecutionFilter filter = InteractiveBrokersClient.BuildExecutionFilter(original, "DU2");
+
+        Assert.Equal("DU2", filter.AcctCode);
+        Assert.Equal("AAPL", filter.Symbol);
+        Assert.Equal("STK", filter.SecType);
+        Assert.Equal("B", filter.Side);
+        Assert.Equal(7, filter.ClientId);
+        Assert.Equal("DU1", original.AcctCode);
+    }
+
+    [Fact]
+    public void RequestedAccount_ReturnsNullWhenNotConfigured()
+    {
+        Assert.Null(InteractiveBrokersClient.RequestedAccount(DummyConnection));
+        Assert.Equal("DU9", InteractiveBrokersClient.RequestedAccount(DummyConnection with { AccountId = "DU9" }));
     }
 
     // Simple fake client used for unit testing. It returns the values supplied via the constructor.
@@ -137,6 +210,9 @@ public class InteractiveBrokersProviderTests
 
         public Task<IReadOnlyList<Trade>> GetTradesAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
             Task.FromResult(_trades);
+
+        public Task<IReadOnlyList<ExecutionFill>> GetExecutionsAsync(IbConnectionInfo connectionInfo, IBApi.ExecutionFilter? executionFilter = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_executionFills);
 
         public Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(IbConnectionInfo connectionInfo, IBApi.ExecutionFilter? executionFilter = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(_executionFills);

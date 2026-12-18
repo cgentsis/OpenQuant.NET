@@ -13,6 +13,10 @@ namespace OpenQuant.Models;
 /// for a single fill; multiple fills on the same order share the same <see cref="OrderId"/>
 /// but have distinct <see cref="ExecId"/> values.
 ///
+/// Commission reports are correlated by <see cref="ExecId"/>. A report that arrives before its
+/// fill is buffered and applied when the fill is received; an unmatched report is retained for a
+/// later response with the same <see cref="ExecId"/> and is discarded when the client is disposed.
+///
 /// <para>
 /// Note: These are <em>execution fills</em>, not tax lots. IB's TaxLotHistory API (available
 /// via <c>reqTaxLots</c> in API v9.73+) is a separate mechanism for retrieving tax-lot-level
@@ -34,8 +38,12 @@ public sealed record ExecutionFill
     /// <summary>Gets the unique execution identifier. Each partial fill or correction has its own ExecId.</summary>
     public required string ExecId { get; init; }
 
-    /// <summary>Gets the server time when the execution occurred.</summary>
-    public required DateTimeOffset Time { get; init; }
+    /// <summary>
+    /// Gets the TWS-local time when the execution occurred, or <c>null</c> when IB sent an
+    /// unrecognised timestamp. IB does not send an offset; the value assumes TWS and the host
+    /// share the same local timezone.
+    /// </summary>
+    public DateTimeOffset? Time { get; init; }
 
     /// <summary>Gets the account to which the order was allocated.</summary>
     public required string Account { get; init; }
@@ -64,20 +72,20 @@ public sealed record ExecutionFill
     /// <summary>Gets the contract identity and option-specific fields that disambiguate distinct instruments sharing the same root symbol.</summary>
     public required Instrument Instrument { get; init; }
 
-    /// <summary>Gets or sets the commission cost charged for this execution.</summary>
-    public decimal Commission { get; set; }
+    /// <summary>Gets the commission cost charged for this execution, or zero when no report was received.</summary>
+    public decimal Commission { get; init; }
 
-    /// <summary>Gets or sets the currency in which the commission is reported.</summary>
-    public string CommissionCurrency { get; set; } = string.Empty;
+    /// <summary>Gets the currency in which the commission is reported.</summary>
+    public string CommissionCurrency { get; init; } = string.Empty;
 
-    /// <summary>Gets or sets the realized profit or loss associated with this execution's commission report.</summary>
-    public decimal RealizedPnL { get; set; }
+    /// <summary>Gets the realized profit or loss associated with this execution's commission report.</summary>
+    public decimal RealizedPnL { get; init; }
 
-    /// <summary>Gets or sets the income return (yield) from the commission report, or 0 when not available.</summary>
-    public decimal Yield { get; set; }
+    /// <summary>Gets the income return (yield) from the commission report, or 0 when not available.</summary>
+    public decimal Yield { get; init; }
 
-    /// <summary>Gets or sets the yield redemption date in yyyymmdd format, or 0 when not available.</summary>
-    public int YieldRedemptionDate { get; set; }
+    /// <summary>Gets the yield redemption date in yyyymmdd format, or 0 when not available.</summary>
+    public int YieldRedemptionDate { get; init; }
 
     /// <summary>Gets the model code associated with the order, or an empty string when not set.</summary>
     public required string ModelCode { get; init; }

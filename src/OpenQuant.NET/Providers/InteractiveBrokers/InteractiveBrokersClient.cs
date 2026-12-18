@@ -17,6 +17,7 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
 {
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ConnectPollInterval = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan OpenOrdersDrainTimeout = TimeSpan.FromSeconds(5);
 
     private readonly EClientSocket _socket;
     private readonly EWrapperImpl _wrapper;
@@ -76,13 +77,13 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
             return new AccountSummary
             {
                 AccountId = ResolveAccountId(result.AccountId, connectionInfo),
-                NetLiquidation = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.NetLiquidation),
+                NetLiquidation = AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.NetLiquidation),
 
-                // Settled cash is the cash actually available for trading; unlike total cash value it
-                // does not include unsettled proceeds.
-                CashBalance = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.SettledCash),
-                BuyingPower = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.BuyingPower),
-                TotalCashValue = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.TotalCashValue),
+                // Prefer SettledCash (true cash available for trading) and fall back to
+                // TotalCashValue when settled cash is not reported by TWS.
+                CashBalance = AccountSummaryParser.RequireCashBalance(data),
+                BuyingPower = AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.BuyingPower),
+                TotalCashValue = AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.TotalCashValue),
                 Currency = ResolveCurrency(data),
             };
         }
@@ -100,14 +101,14 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     {
         ThrowIfDisposed();
         await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
-        await _holdingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        // Captured once so the unsubscribe uses exactly the same account string as the subscribe.
+        // Captured once so the subscribe, unsubscribe, and defensive filter use the same account.
         string account = ResolveAccount(connectionInfo);
-
+        await _holdingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            Task<IReadOnlyList<PortfolioHolding>> task = _wrapper.RequestHoldingsAsync();
+            Task<IReadOnlyList<PortfolioHolding>> task = _wrapper.RequestHoldingsAsync(
+                string.IsNullOrWhiteSpace(account) ? null : account);
 
             // The account update download also supplies market price and P&L, which the position
             // callback does not, and it is unsubscribed again below.
@@ -128,16 +129,32 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         ThrowIfDisposed();
         await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
         await _openOrdersGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
+        Task<IReadOnlyList<OpenOrder>>? task = null;
         try
         {
-            Task<IReadOnlyList<OpenOrder>> task = _wrapper.RequestOpenOrdersAsync();
+            // reqAllOpenOrders has no account parameter. Filter defensively when the caller
+            // requested one; without a request, all accounts are returned deterministically.
+            task = _wrapper.RequestOpenOrdersAsync(RequestedAccount(connectionInfo));
             Send(() => _socket.reqAllOpenOrders());
             return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _wrapper.AbandonOpenOrdersRequest();
+            if (task is not null && !task.IsCompletedSuccessfully)
+            {
+                Task drainTask = _wrapper.AbandonOpenOrdersRequest();
+                try
+                {
+                    await drainTask.WaitAsync(OpenOrdersDrainTimeout, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (TimeoutException ex)
+                {
+                    _wrapper.FailOpenOrdersDrain(new TimeoutException(
+                        $"Timed out draining stale Interactive Brokers open-order callbacks after {OpenOrdersDrainTimeout.TotalSeconds:0}s.",
+                        ex));
+                }
+            }
+
             _openOrdersGate.Release();
         }
     }
@@ -149,12 +166,12 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
 
         int reqId = NextRequestId();
-        Task<IReadOnlyList<Trade>> task = _wrapper.RequestTradesAsync(reqId);
+        string? requestedAccount = RequestedAccount(connectionInfo);
+        Task<IReadOnlyList<Trade>> task = _wrapper.RequestTradesAsync(reqId, requestedAccount);
 
         try
         {
-            // A default ExecutionFilter asks for every execution of every client and order.
-            Send(() => _socket.reqExecutions(reqId, new ExecutionFilter()));
+            Send(() => _socket.reqExecutions(reqId, BuildExecutionFilter(null, requestedAccount)));
             return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -182,9 +199,9 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
             return new MarginInfo
             {
                 AccountId = ResolveAccountId(result.AccountId, connectionInfo),
-                InitialMargin = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.InitMarginReq),
-                MaintenanceMargin = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.MaintMarginReq),
-                AvailableFunds = AccountSummaryParser.ParseDecimal(data, AccountSummaryTags.AvailableFunds),
+                InitialMargin = AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.InitMarginReq),
+                MaintenanceMargin = AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.MaintMarginReq),
+                AvailableFunds = AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.AvailableFunds),
             };
         }
         finally
@@ -195,7 +212,7 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(
+    public async Task<IReadOnlyList<ExecutionFill>> GetExecutionsAsync(
         IbConnectionInfo connectionInfo,
         IBApi.ExecutionFilter? executionFilter = null,
         CancellationToken cancellationToken = default)
@@ -204,18 +221,29 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
 
         int reqId = NextRequestId();
-        Task<IReadOnlyList<ExecutionFill>> task = _wrapper.RequestExecutionLotsAsync(reqId);
+        string? requestedAccount = RequestedAccount(connectionInfo);
+        Task<IReadOnlyList<ExecutionFill>> task = _wrapper.RequestExecutionsAsync(reqId, requestedAccount);
 
         try
         {
-            // A null filter defaults to a blank ExecutionFilter that asks for every execution.
-            Send(() => _socket.reqExecutions(reqId, executionFilter ?? new IBApi.ExecutionFilter()));
+            Send(() => _socket.reqExecutions(reqId, BuildExecutionFilter(executionFilter, requestedAccount)));
             return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _wrapper.AbandonExecutionLotsRequest(reqId);
+            _wrapper.AbandonExecutionsRequest(reqId);
         }
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(
+        IbConnectionInfo connectionInfo,
+        IBApi.ExecutionFilter? executionFilter = null,
+        CancellationToken cancellationToken = default)
+    {
+        // Alias for GetExecutionsAsync — preserves compatibility with callers that expect
+        // the traditional IB terminology of "execution lots."
+        return GetExecutionsAsync(connectionInfo, executionFilter, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -228,6 +256,7 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
 
         _disposed = true;
         _wrapper.FailAllPending(new ObjectDisposedException(nameof(InteractiveBrokersClient)));
+        _wrapper.ClearBufferedCommissions();
 
         try
         {
@@ -263,6 +292,35 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         _connectionGate.Dispose();
         _holdingsGate.Dispose();
         _openOrdersGate.Dispose();
+    }
+
+    /// <summary>
+    /// Returns the explicitly requested account, or <c>null</c> when the caller asked for all accounts.
+    /// </summary>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <returns>The requested account, or <c>null</c>.</returns>
+    internal static string? RequestedAccount(IbConnectionInfo connectionInfo) =>
+        string.IsNullOrWhiteSpace(connectionInfo.AccountId) ? null : connectionInfo.AccountId;
+
+    /// <summary>
+    /// Builds the IB execution filter, applying the explicitly requested account when present.
+    /// </summary>
+    /// <param name="executionFilter">Caller-supplied filter, or <c>null</c> for all executions.</param>
+    /// <param name="requestedAccount">Explicitly requested account, or <c>null</c>.</param>
+    /// <returns>The filter to send to TWS.</returns>
+    internal static ExecutionFilter BuildExecutionFilter(ExecutionFilter? executionFilter, string? requestedAccount)
+    {
+        ExecutionFilter source = executionFilter ?? new ExecutionFilter();
+        return new ExecutionFilter
+        {
+            ClientId = source.ClientId,
+            AcctCode = requestedAccount ?? source.AcctCode,
+            Time = source.Time,
+            Symbol = source.Symbol,
+            SecType = source.SecType,
+            Exchange = source.Exchange,
+            Side = source.Side,
+        };
     }
 
     /// <summary>
@@ -343,9 +401,12 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
             return;
         }
 
-        await _connectionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var acquired = false;
         try
         {
+            await _connectionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquired = true;
+
             ThrowIfDisposed();
 
             if (_socket.IsConnected())
@@ -353,56 +414,84 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
                 return;
             }
 
-            // Requests left over from a previous connection can never complete; fail them instead of
-            // leaving callers waiting on a stale TaskCompletionSource.
-            _wrapper.FailAllPending(new InvalidOperationException("IB connection was lost; previous request results are unavailable."));
-
-            // Retire the previous reader before reconnecting so the dispatch loop cannot process
-            // messages with a reader bound to the dead connection.
-            string? previousError = _wrapper.LastError;
-            _reader = null;
-            _signal.issueSignal();
-            _wrapper.ResetApiReady();
-
-            _socket.eConnect(connectionInfo.Host, connectionInfo.Port, connectionInfo.ClientId);
-
-            DateTimeOffset deadline = DateTimeOffset.UtcNow + _connectTimeout;
-            while (!_socket.IsConnected() && DateTimeOffset.UtcNow < deadline)
+            try
             {
-                if (!string.Equals(_wrapper.LastError, previousError, StringComparison.Ordinal))
+                // Requests left over from a previous connection can never complete; fail them instead of
+                // leaving callers waiting on a stale TaskCompletionSource.
+                _wrapper.FailAllPending(new InvalidOperationException("IB connection was lost; previous request results are unavailable."));
+
+                // Retire the previous reader before reconnecting so the dispatch loop cannot process
+                // messages with a reader bound to the dead connection.
+                string? previousError = _wrapper.LastError;
+                _reader = null;
+                _signal.issueSignal();
+                _wrapper.ResetApiReady();
+
+                _socket.eConnect(connectionInfo.Host, connectionInfo.Port, connectionInfo.ClientId);
+
+                DateTimeOffset deadline = DateTimeOffset.UtcNow + _connectTimeout;
+                while (!_socket.IsConnected() && DateTimeOffset.UtcNow < deadline)
                 {
-                    // eConnect reported a failure through the error callback; no point in waiting.
-                    break;
+                    if (!string.Equals(_wrapper.LastError, previousError, StringComparison.Ordinal))
+                    {
+                        // eConnect reported a failure through the error callback; no point in waiting.
+                        break;
+                    }
+
+                    await Task.Delay(ConnectPollInterval, cancellationToken).ConfigureAwait(false);
                 }
 
-                await Task.Delay(ConnectPollInterval, cancellationToken).ConfigureAwait(false);
-            }
+                if (!_socket.IsConnected())
+                {
+                    string detail = string.IsNullOrEmpty(_wrapper.LastError) ? string.Empty : $" Last error: {_wrapper.LastError}";
+                    throw new InvalidOperationException(
+                        $"Failed to connect to Interactive Brokers at {connectionInfo.Host}:{connectionInfo.Port} " +
+                        $"(clientId {connectionInfo.ClientId}) within {_connectTimeout.TotalSeconds:0}s.{detail}");
+                }
 
-            if (!_socket.IsConnected())
+                // EReader.Start only spins up the byte-reading thread; callbacks are dispatched by
+                // processMsgs, which the long-lived reader loop invokes. The reader is recreated per
+                // connection because its internal thread ends with the previous socket.
+                var reader = new EReader(_socket, _signal);
+                reader.Start();
+                _reader = reader;
+                _signal.issueSignal();
+
+                // A TCP connection is not yet a usable API session. TWS discards requests that arrive
+                // before it sends nextValidId, without reporting an error, so the request that follows
+                // this method would otherwise hang until the caller's timeout.
+                await WaitForApiSessionAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
+            }
+            catch
             {
-                string detail = string.IsNullOrEmpty(_wrapper.LastError) ? string.Empty : $" Last error: {_wrapper.LastError}";
-                throw new InvalidOperationException(
-                    $"Failed to connect to Interactive Brokers at {connectionInfo.Host}:{connectionInfo.Port} " +
-                    $"(clientId {connectionInfo.ClientId}) within {_connectTimeout.TotalSeconds:0}s.{detail}");
+                CleanupFailedConnection();
+                throw;
             }
-
-            // EReader.Start only spins up the byte-reading thread; callbacks are dispatched by
-            // processMsgs, which the long-lived reader loop invokes. The reader is recreated per
-            // connection because its internal thread ends with the previous socket.
-            var reader = new EReader(_socket, _signal);
-            reader.Start();
-            _reader = reader;
-            _signal.issueSignal();
-
-            // A TCP connection is not yet a usable API session. TWS discards requests that arrive
-            // before it sends nextValidId, without reporting an error, so the request that follows
-            // this method would otherwise hang until the caller's timeout.
-            await WaitForApiSessionAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _connectionGate.Release();
+            if (acquired)
+            {
+                _connectionGate.Release();
+            }
         }
+    }
+
+    /// <summary>
+    /// Leaves no half-initialised session behind after a failed connect or readiness wait.
+    /// </summary>
+    private void CleanupFailedConnection()
+    {
+        _wrapper.FailAllPending(new InvalidOperationException("IB connection attempt failed; previous request results are unavailable."));
+
+        if (_socket.IsConnected())
+        {
+            TrySend(() => _socket.eDisconnect());
+        }
+
+        _reader = null;
+        _signal.issueSignal();
+        _wrapper.ResetApiReady();
     }
 
     /// <summary>
@@ -419,21 +508,12 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         }
         catch (TimeoutException)
         {
-            // Leave no half-initialised session behind: a connected socket that silently discards
-            // requests would make later calls take the fast path and hang instead of reconnecting.
-            TrySend(() => _socket.eDisconnect());
-
+            // The caller's catch in EnsureConnectedAsync disconnects and resets all state, so a
+            // half-initialised session cannot survive into a later request.
             throw new InvalidOperationException(
                 $"Interactive Brokers at {connectionInfo.Host}:{connectionInfo.Port} (clientId {connectionInfo.ClientId}) " +
                 $"accepted the connection but did not finish initialising the API session within " +
                 $"{_connectTimeout.TotalSeconds:0}s (no nextValidId callback).");
-        }
-        catch
-        {
-            // Cancellation or a connection failure can leave the socket connected but not ready;
-            // disconnect so the next call reconnects instead of taking the fast path and hanging.
-            TrySend(() => _socket.eDisconnect());
-            throw;
         }
     }
 

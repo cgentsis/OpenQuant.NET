@@ -2,6 +2,7 @@ namespace OpenQuant;
 
 using System.Threading;
 using System.Threading.Tasks;
+using IBApi;
 using OpenQuant.Models;
 
 /// <summary>
@@ -35,5 +36,14 @@ public interface IPortfolioProvider
     /// <summary>Retrieves margin information for the account.</summary>
     Task<MarginInfo> GetMarginInfoAsync(
         IbConnectionInfo connectionInfo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieves execution fills (per-fill lots) for the account. When
+    /// <see cref="IbConnectionInfo.AccountId"/> is set, results are scoped to that account.
+    /// </summary>
+    Task<IReadOnlyList<ExecutionFill>> GetExecutionFillsAsync(
+        IbConnectionInfo connectionInfo,
+        IBApi.ExecutionFilter? executionFilter = null,
         CancellationToken cancellationToken = default);
 }

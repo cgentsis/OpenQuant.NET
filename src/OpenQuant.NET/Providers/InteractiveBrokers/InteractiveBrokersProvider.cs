@@ -60,4 +60,11 @@ public sealed class InteractiveBrokersProvider : IPortfolioProvider
         ArgumentNullException.ThrowIfNull(connectionInfo);
         return _client.GetMarginInfoAsync(connectionInfo, cancellationToken);
     }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<ExecutionFill>> GetExecutionFillsAsync(IbConnectionInfo connectionInfo, IBApi.ExecutionFilter? executionFilter = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connectionInfo);
+        return _client.GetExecutionsAsync(connectionInfo, executionFilter, cancellationToken);
+    }
 }

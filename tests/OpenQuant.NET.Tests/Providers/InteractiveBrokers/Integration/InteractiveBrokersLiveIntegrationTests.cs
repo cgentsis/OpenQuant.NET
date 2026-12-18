@@ -144,17 +144,18 @@ public sealed class InteractiveBrokersLiveIntegrationTests
             Assert.True(trade.Quantity > 0m, $"Execution {trade.ExecId} has a non-positive quantity.");
             Assert.True(trade.Price > 0m, $"Execution {trade.ExecId} has a non-positive price.");
             Assert.False(string.IsNullOrWhiteSpace(trade.Side), $"Execution {trade.ExecId} has no side.");
-            Assert.NotEqual(DateTimeOffset.MinValue, trade.ExecutionTime);
+            DateTimeOffset? executionTime = trade.ExecutionTime;
+            Assert.NotNull(executionTime);
             Assert.True(
-                trade.ExecutionTime >= now - MaximumExecutionAge,
-                $"Execution {trade.ExecId} is older than five years ({trade.ExecutionTime}).");
+                executionTime.Value >= now - MaximumExecutionAge,
+                $"Execution {trade.ExecId} is older than five years ({executionTime}).");
             Assert.True(
-                trade.ExecutionTime <= now.AddDays(1),
-                $"Execution {trade.ExecId} reports a future time ({trade.ExecutionTime}).");
+                executionTime.Value <= now.AddDays(1),
+                $"Execution {trade.ExecId} reports a future time ({executionTime}).");
 
             // IB sends TWS-local time without an offset, so the parsed timestamp must carry the
             // offset this machine uses for that wall-clock time.
-            Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(trade.ExecutionTime.DateTime), trade.ExecutionTime.Offset);
+            Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(executionTime.Value.DateTime), executionTime.Value.Offset);
         });
     }
 

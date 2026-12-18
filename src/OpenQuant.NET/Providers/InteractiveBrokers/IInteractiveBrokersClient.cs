@@ -41,7 +41,8 @@ public interface IInteractiveBrokersClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Retrieves recent executed trades for the specified connection.
+    /// Retrieves recent executed trades for the specified connection. When
+    /// <see cref="IbConnectionInfo.AccountId"/> is set, returned executions are scoped to that account.
     /// </summary>
     /// <param name="connectionInfo">Connection configuration.</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
@@ -69,6 +70,29 @@ public interface IInteractiveBrokersClient
     /// which returns a simplified <see cref="Trade"/> model, this method returns full
     /// <see cref="ExecutionFill"/> records including commission and realized P&amp;L from
     /// the associated commission report.
+    ///
+    /// This method maps directly to the IB API's <c>reqExecutions</c> call. When
+    /// <see cref="IbConnectionInfo.AccountId"/> is set, it is applied to the IB execution filter and
+    /// returned fills are also scoped to that account.
+    /// </summary>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <param name="executionFilter">
+    /// Optional filter to narrow results. Pass <c>null</c> for a default filter that
+    /// returns every execution of every client and order.
+    /// </param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>Read‑only list of execution lots.</returns>
+    Task<IReadOnlyList<ExecutionFill>> GetExecutionsAsync(
+        IbConnectionInfo connectionInfo,
+        IBApi.ExecutionFilter? executionFilter = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieves execution lots (per-fill lots) for the specified connection, optionally
+    /// filtered by an <see cref="IBApi.ExecutionFilter"/>.
+    ///
+    /// This is an alias for <see cref="GetExecutionsAsync"/> and exists for compatibility
+    /// with callers that expect the traditional IB terminology of "execution lots".
     /// </summary>
     /// <param name="connectionInfo">Connection configuration.</param>
     /// <param name="executionFilter">

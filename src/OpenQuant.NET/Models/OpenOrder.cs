@@ -26,10 +26,10 @@ public sealed record OpenOrder
     /// <summary>Gets the Interactive Brokers account identifier for this order.</summary>
     public required string AccountId { get; init; }
 
-    /// <summary>Gets the order side ("BUY" or "SELL").</summary>
+    /// <summary>Gets the raw IB order action (typically <c>BUY</c> or <c>SELL</c>), or an empty string when not reported.</summary>
     public required string Action { get; init; }
 
-    /// <summary>Gets the TWS <c>OpenClose</c> field (e.g. "O" for open, "C" for close), or <c>null</c> when not applicable.</summary>
+    /// <summary>Gets the raw TWS <c>OpenClose</c> value (<c>O</c> for open, <c>C</c> for close, other IB codes unchanged), or <c>null</c> when not reported.</summary>
     public string? OpenClose { get; init; }
 
     /// <summary>Gets the quantity already filled.</summary>

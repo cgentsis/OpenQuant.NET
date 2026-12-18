@@ -212,8 +212,9 @@ public class EWrapperImplTests
         Assert.Equal(100m, trade.Quantity);
         Assert.Equal(12.5m, trade.Price);
         Assert.Equal("BOT", trade.Side);
-        Assert.NotEqual(DateTimeOffset.MinValue, trade.ExecutionTime);
-        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(trade.ExecutionTime.DateTime), trade.ExecutionTime.Offset);
+        Assert.Equal("DU1", trade.AccountId);
+        Assert.NotNull(trade.ExecutionTime);
+        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(trade.ExecutionTime.Value.DateTime), trade.ExecutionTime.Value.Offset);
         Assert.NotNull(trade.Instrument);
         Assert.Equal("STK", trade.Instrument.SecurityType);
         Assert.Equal(265598, trade.Instrument.ConId);
@@ -221,7 +222,7 @@ public class EWrapperImplTests
     }
 
     [Fact]
-    public async Task ExecDetails_UnparseableTimeYieldsMinValue()
+    public async Task ExecDetails_UnparseableTimeYieldsNull()
     {
         var wrapper = new EWrapperImpl();
         Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(10);
@@ -244,7 +245,7 @@ public class EWrapperImplTests
         IReadOnlyList<Trade> trades = await task.WaitAsync(TestTimeout);
         Trade trade = Assert.Single(trades);
 
-        Assert.Equal(DateTimeOffset.MinValue, trade.ExecutionTime);
+        Assert.Null(trade.ExecutionTime);
     }
 
     [Fact]
@@ -542,10 +543,10 @@ public class EWrapperImplTests
     }
 
     [Fact]
-    public async Task RequestExecutionLotsAsync_MapsExecDetailsToExecutionFills()
+    public async Task RequestExecutionsAsync_MapsExecDetailsToExecutionFills()
     {
         var wrapper = new EWrapperImpl();
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(50);
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(50);
 
         var contract = new Contract
         {
@@ -610,7 +611,7 @@ public class EWrapperImplTests
     public async Task CommissionReport_CorrelatesToPendingExecutionFill()
     {
         var wrapper = new EWrapperImpl();
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(60);
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(60);
 
         var contract = new Contract { Symbol = "MSFT", SecType = "STK", LocalSymbol = "MSFT", ConId = 272093, Currency = "USD" };
         var execution = new Execution
@@ -672,8 +673,8 @@ public class EWrapperImplTests
         };
         wrapper.commissionReport(commissionReport);
 
-        // Now start a lots request with a matching ExecId — buffered commission won't apply.
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(70);
+        // Now start a lots request with a matching ExecId — the buffered commission applies.
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(70);
 
         var contract = new Contract { Symbol = "TSLA", SecType = "STK", LocalSymbol = "TSLA", ConId = 33785, Currency = "USD" };
         var execution = new Execution
@@ -698,18 +699,19 @@ public class EWrapperImplTests
         IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
         ExecutionFill fill = Assert.Single(fills);
 
-        // Commission should remain at default (0) because the commission arrived before the lots request.
-        Assert.Equal(0m, fill.Commission);
-        Assert.Equal(0m, fill.RealizedPnL);
+        // Commission that arrived before the lots request should be applied to the fill.
+        Assert.Equal(2.0m, fill.Commission);
+        Assert.Equal("USD", fill.CommissionCurrency);
+        Assert.Equal(0.5m, fill.RealizedPnL);
     }
 
     [Fact]
-    public async Task AbandonExecutionLotsRequest_CancelsPendingTask()
+    public async Task AbandonExecutionsRequest_CancelsPendingTask()
     {
         var wrapper = new EWrapperImpl();
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(80);
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(80);
 
-        wrapper.AbandonExecutionLotsRequest(80);
+        wrapper.AbandonExecutionsRequest(80);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
     }
@@ -718,7 +720,7 @@ public class EWrapperImplTests
     public async Task ConnectionClosed_FailsPendingExecutionLotsRequest()
     {
         var wrapper = new EWrapperImpl();
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(90);
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(90);
 
         wrapper.connectionClosed();
 
@@ -731,7 +733,7 @@ public class EWrapperImplTests
     public async Task MultipleExecDetails_ProducesMultipleFills()
     {
         var wrapper = new EWrapperImpl();
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(100);
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(100);
 
         var contract = new Contract { Symbol = "AAPL", SecType = "STK", LocalSymbol = "AAPL", ConId = 265598, Currency = "USD" };
 
@@ -786,10 +788,10 @@ public class EWrapperImplTests
     }
 
     [Fact]
-    public async Task ExecDetailsWithUnparseableTime_YieldsMinValue()
+    public async Task ExecDetailsWithUnparseableTime_YieldsNull()
     {
         var wrapper = new EWrapperImpl();
-        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionLotsAsync(110);
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(110);
 
         var contract = new Contract { Symbol = "GOOG", SecType = "STK", LocalSymbol = "GOOG", ConId = 12345, Currency = "USD" };
         var execution = new Execution
@@ -814,7 +816,7 @@ public class EWrapperImplTests
         IReadOnlyList<ExecutionFill> fills = await task.WaitAsync(TestTimeout);
         ExecutionFill fill = Assert.Single(fills);
 
-        Assert.Equal(DateTimeOffset.MinValue, fill.Time);
+        Assert.Null(fill.Time);
     }
 
     [Fact]
@@ -957,5 +959,351 @@ public class EWrapperImplTests
         Assert.Equal(string.Empty, trade.Instrument.TradingClass);
         Assert.Equal(string.Empty, trade.Instrument.PrimaryExchange);
     }
+
+    [Fact]
+    public async Task Error_RequestSpecificCode_FailsPendingExecutionFillsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(300);
+
+        wrapper.error(300, 200, "invalid execution filter");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task CommissionReport_BeforeExecDetailsWhileRequestPending_AppliesToFill()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> task = wrapper.RequestExecutionsAsync(301);
+
+        wrapper.commissionReport(new CommissionReport
+        {
+            ExecId = "early-commission",
+            Commission = 1.25,
+            Currency = "EUR",
+            RealizedPNL = 0.75,
+            Yield = 0.01,
+            YieldRedemptionDate = 20261231,
+        });
+
+        Execution execution = CreateExecution("early-commission", "DU1");
+        wrapper.execDetails(301, new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" }, execution);
+        wrapper.execDetailsEnd(301);
+
+        ExecutionFill fill = Assert.Single(await task.WaitAsync(TestTimeout));
+        Assert.Equal(1.25m, fill.Commission);
+        Assert.Equal("EUR", fill.CommissionCurrency);
+        Assert.Equal(0.75m, fill.RealizedPnL);
+        Assert.Equal(0.01m, fill.Yield);
+        Assert.Equal(20261231, fill.YieldRedemptionDate);
+    }
+
+    [Fact]
+    public async Task CommissionReport_Unmatched_RetainedForLaterRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.commissionReport(new CommissionReport
+        {
+            ExecId = "later-commission",
+            Commission = 4.5,
+            Currency = "USD",
+        });
+
+        Task<IReadOnlyList<ExecutionFill>> first = wrapper.RequestExecutionsAsync(302);
+        wrapper.execDetails(302, new Contract { Symbol = "AAPL" }, CreateExecution("unrelated", "DU1"));
+        wrapper.execDetailsEnd(302);
+        Assert.Equal(0m, Assert.Single(await first.WaitAsync(TestTimeout)).Commission);
+
+        Task<IReadOnlyList<ExecutionFill>> second = wrapper.RequestExecutionsAsync(303);
+        wrapper.execDetails(303, new Contract { Symbol = "AAPL" }, CreateExecution("later-commission", "DU1"));
+        wrapper.execDetailsEnd(303);
+        Assert.Equal(4.5m, Assert.Single(await second.WaitAsync(TestTimeout)).Commission);
+    }
+
+    [Fact]
+    public async Task ExecDetails_DoubleSpaceTimestamp_ParsesAsLocalTime()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(304);
+
+        Execution execution = CreateExecution("double-space", "DU1", "20200605  14:23:55");
+        wrapper.execDetails(304, new Contract { Symbol = "AAPL" }, execution);
+        wrapper.execDetailsEnd(304);
+
+        Trade trade = Assert.Single(await task.WaitAsync(TestTimeout));
+        Assert.NotNull(trade.ExecutionTime);
+        Assert.Equal(new DateTime(2020, 6, 5, 14, 23, 55, DateTimeKind.Local), trade.ExecutionTime.Value.DateTime);
+        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(trade.ExecutionTime.Value.DateTime), trade.ExecutionTime.Value.Offset);
+    }
+
+    [Fact]
+    public async Task RequestTradesAsync_AccountFilter_DropsOtherAccounts()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> task = wrapper.RequestTradesAsync(305, "DU1");
+
+        wrapper.execDetails(305, new Contract { Symbol = "AAPL" }, CreateExecution("other-account", "DU2"));
+        wrapper.execDetails(305, new Contract { Symbol = "AAPL" }, CreateExecution("wanted-account", "DU1"));
+        wrapper.execDetailsEnd(305);
+
+        Trade trade = Assert.Single(await task.WaitAsync(TestTimeout));
+        Assert.Equal("wanted-account", trade.ExecId);
+        Assert.Equal("DU1", trade.AccountId);
+    }
+
+    [Fact]
+    public async Task RequestHoldingsAsync_AccountFilter_DropsOtherAccounts()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<PortfolioHolding>> task = wrapper.RequestHoldingsAsync("DU1");
+
+        var contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" };
+        wrapper.updatePortfolio(contract, 10, 100, 1000, 90, 10, 1, "DU2");
+        wrapper.updatePortfolio(contract, 5, 100, 500, 90, 5, 1, "DU1");
+        wrapper.accountDownloadEnd("DU1");
+
+        PortfolioHolding holding = Assert.Single(await task.WaitAsync(TestTimeout));
+        Assert.Equal("DU1", holding.AccountId);
+        Assert.Equal(5m, holding.Quantity);
+    }
+
+    [Fact]
+    public async Task RequestOpenOrdersAsync_AccountFilter_DropsOtherAccounts()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync("DU1");
+        var contract = new Contract { Symbol = "AAPL", Currency = "USD" };
+
+        wrapper.openOrder(1, contract, new Order { Account = "DU2", TotalQuantity = 10, Action = "BUY" }, new OrderState());
+        wrapper.openOrder(2, contract, new Order { Account = "DU1", TotalQuantity = 5, Action = "SELL" }, new OrderState());
+        wrapper.openOrderEnd();
+
+        OpenOrder order = Assert.Single(await task.WaitAsync(TestTimeout));
+        Assert.Equal(2, order.OrderId);
+        Assert.Equal("DU1", order.AccountId);
+    }
+
+    [Fact]
+    public async Task AbandonOpenOrdersRequest_LateCallbacksAreDrained()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> abandoned = wrapper.RequestOpenOrdersAsync();
+        Task drain = wrapper.AbandonOpenOrdersRequest();
+
+        // Before openOrderEnd arrives, the abandoned task is still pending.
+        Assert.False(abandoned.IsCompleted);
+        Assert.False(drain.IsCompleted);
+
+        // Simulate late callbacks from the abandoned snapshot.
+        var contract = new Contract { Symbol = "AAPL", Currency = "USD" };
+        wrapper.openOrder(1, contract, new Order { TotalQuantity = 10 }, new OrderState());
+        wrapper.openOrderEnd();
+
+        // Drain completes, and the abandoned task gets the collected orders.
+        await drain;
+        IReadOnlyList<OpenOrder> orders = await abandoned;
+        Assert.Single(orders);
+        Assert.Equal(1, orders[0].OrderId);
+
+        // A subsequent request starts fresh.
+        Task<IReadOnlyList<OpenOrder>> current = wrapper.RequestOpenOrdersAsync();
+        wrapper.openOrder(2, contract, new Order { TotalQuantity = 5 }, new OrderState());
+        wrapper.openOrderEnd();
+
+        OpenOrder currentOrder = Assert.Single(await current);
+        Assert.Equal(2, currentOrder.OrderId);
+    }
+
+    [Fact]
+    public void ResetApiReady_ClearsStaleLastError()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.connectionClosed();
+        Assert.NotNull(wrapper.LastError);
+
+        wrapper.ResetApiReady();
+
+        Assert.Null(wrapper.LastError);
+        Assert.False(wrapper.ApiReadyTask.IsCompleted);
+    }
+
+    [Fact]
+    public async Task ExecDetails_InvalidRequiredNumber_FailsPendingRequests()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<Trade>> trades = wrapper.RequestTradesAsync(306);
+        Task<IReadOnlyList<ExecutionFill>> fills = wrapper.RequestExecutionsAsync(307);
+
+        Execution execution = CreateExecution("bad-number", "DU1");
+        execution.Shares = double.NaN;
+        wrapper.execDetails(306, new Contract { Symbol = "AAPL" }, execution);
+        wrapper.execDetails(307, new Contract { Symbol = "AAPL" }, execution);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => trades.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fills.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task CommissionReport_AppliesToEveryPendingFillWithMatchingExecId()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ExecutionFill>> first = wrapper.RequestExecutionsAsync(308);
+        Task<IReadOnlyList<ExecutionFill>> second = wrapper.RequestExecutionsAsync(309);
+        var contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" };
+
+        wrapper.execDetails(308, contract, CreateExecution("shared-exec", "DU1"));
+        wrapper.execDetails(309, contract, CreateExecution("shared-exec", "DU1"));
+        wrapper.commissionReport(new CommissionReport
+        {
+            ExecId = "shared-exec",
+            Commission = 2.5,
+            Currency = "USD",
+        });
+        wrapper.execDetailsEnd(308);
+        wrapper.execDetailsEnd(309);
+
+        Assert.Equal(2.5m, Assert.Single(await first.WaitAsync(TestTimeout)).Commission);
+        Assert.Equal(2.5m, Assert.Single(await second.WaitAsync(TestTimeout)).Commission);
+    }
+
+    [Fact]
+    public async Task AccountDownloadEnd_OtherAccount_DoesNotCompleteRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<PortfolioHolding>> task = wrapper.RequestHoldingsAsync("DU1");
+        var contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" };
+
+        wrapper.accountDownloadEnd("DU2");
+        Assert.False(task.IsCompleted);
+        Assert.Equal(string.Empty, wrapper.PrimaryAccount);
+
+        wrapper.updatePortfolio(contract, 5, 100, 500, 90, 5, 1, "DU1");
+        wrapper.accountDownloadEnd("DU1");
+
+        PortfolioHolding holding = Assert.Single(await task.WaitAsync(TestTimeout));
+        Assert.Equal("DU1", holding.AccountId);
+    }
+
+    [Fact]
+    public async Task OpenOrder_InvalidFilledQuantity_FailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> task = wrapper.RequestOpenOrdersAsync();
+
+        wrapper.openOrder(
+            1,
+            new Contract { Symbol = "AAPL" },
+            new Order { TotalQuantity = 10, FilledQuantity = double.NaN },
+            new OrderState());
+        wrapper.openOrderEnd();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task FatalError_ClearsOpenOrdersStateForNextRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OpenOrder>> failed = wrapper.RequestOpenOrdersAsync();
+
+        wrapper.error(new IOException("socket lost"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failed.WaitAsync(TestTimeout));
+
+        Task<IReadOnlyList<OpenOrder>> current = wrapper.RequestOpenOrdersAsync();
+        wrapper.openOrder(
+            7,
+            new Contract { Symbol = "AAPL" },
+            new Order { TotalQuantity = 10 },
+            new OrderState());
+        wrapper.openOrderEnd();
+
+        Assert.Equal(7, Assert.Single(await current.WaitAsync(TestTimeout)).OrderId);
+    }
+
+    [Fact]
+    public void RequireDecimal_MissingOrInvalidTag_Throws()
+    {
+        var data = new Dictionary<string, (string value, string currency)>
+        {
+            [AccountSummaryTags.NetLiquidation] = ("not-a-number", "USD"),
+        };
+
+        Assert.Throws<InvalidOperationException>(() => AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.NetLiquidation));
+        Assert.Throws<InvalidOperationException>(() => AccountSummaryParser.RequireDecimal(data, AccountSummaryTags.BuyingPower));
+    }
+
+    [Fact]
+    public void RequireCashBalance_SettledCashPresent_UsesSettledCash()
+    {
+        var data = new Dictionary<string, (string value, string currency)>
+        {
+            [AccountSummaryTags.SettledCash] = ("15000.75", "USD"),
+            [AccountSummaryTags.TotalCashValue] = ("14500.00", "USD"),
+        };
+
+        decimal cashBalance = AccountSummaryParser.RequireCashBalance(data);
+
+        Assert.Equal(15000.75m, cashBalance);
+    }
+
+    [Fact]
+    public void RequireCashBalance_SettledCashMissing_UsesTotalCashValueFallback()
+    {
+        var data = new Dictionary<string, (string value, string currency)>
+        {
+            [AccountSummaryTags.TotalCashValue] = ("14500.00", "USD"),
+        };
+
+        decimal cashBalance = AccountSummaryParser.RequireCashBalance(data);
+
+        Assert.Equal(14500m, cashBalance);
+    }
+
+    [Fact]
+    public void RequireCashBalance_BothMissingOrInvalid_Throws()
+    {
+        var data = new Dictionary<string, (string value, string currency)>
+        {
+            [AccountSummaryTags.NetLiquidation] = ("100000", "USD"),
+        };
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => AccountSummaryParser.RequireCashBalance(data));
+
+        Assert.Contains("SettledCash", exception.Message);
+        Assert.Contains("TotalCashValue", exception.Message);
+    }
+
+    [Fact]
+    public void RequireCashBalance_SettledCashInvalid_UsesTotalCashValueFallback()
+    {
+        var data = new Dictionary<string, (string value, string currency)>
+        {
+            [AccountSummaryTags.SettledCash] = ("not-a-number", "USD"),
+            [AccountSummaryTags.TotalCashValue] = ("14500.00", "USD"),
+        };
+
+        decimal cashBalance = AccountSummaryParser.RequireCashBalance(data);
+
+        Assert.Equal(14500m, cashBalance);
+    }
+
+    private static Execution CreateExecution(string execId, string account, string time = "20240101 09:30:00") =>
+        new()
+        {
+            OrderId = 1,
+            ClientId = 1,
+            PermId = 1,
+            ExecId = execId,
+            AcctNumber = account,
+            Time = time,
+            Exchange = "SMART",
+            Side = "BOT",
+            Shares = 10,
+            Price = 100,
+            CumQty = 10,
+            AvgPrice = 100,
+        };
 }
 }

@@ -94,6 +94,37 @@ them by trait, so CI never needs a gateway. Deleting the local file later is not
 because the last copied file remains in the output folder: run `dotnet clean` or set
 `"enabled": false` instead.
 
+### Portfolio data and covered-call prerequisites
+
+`IPortfolioProvider.GetExecutionFillsAsync` and
+`IInteractiveBrokersClient.GetExecutionsAsync` expose per-fill data from IB's `reqExecutions`.
+These are execution fills, not broker tax lots.
+
+- `Symbol` remains the root or underlying symbol. Contract identity lives in `Instrument`
+  (`ConId`, `LastTradeDateOrContractMonth`, `Strike`, `Right`, `Multiplier`, `TradingClass`,
+  `Exchange`, `PrimaryExchange`, and `LocalSymbol`).
+- `Instrument.UnderlyingConId` is `null` because OpenTws.IbApi 9.79.1 does not expose the
+  underlying contract id. Never use `0` as a placeholder or infer identity from the root symbol.
+- Build a canonical OSI/OCC option symbol from validated root, expiration, right, and strike
+  fields. `LocalSymbol` is not guaranteed to use that format.
+- Parse `Instrument.Multiplier` as a number and reject zero, negative, or non-numeric values
+  before using it in any capacity calculation.
+- Do not infer assignment or exercise from an ordinary fill; those events are not identified as
+  such by the fields exposed here.
+- Combo orders can produce multiple fills under one order. Treat `ExecId` as the fill key and
+  `PermId` or `OrderReference` as the parent-order correlation key.
+- True tax-lot cost basis is not exposed by this API. Commission reports provide per-fill
+  commission and realized P&L only.
+
+Any covered-call capacity calculation built on this data is therefore indicative, not an
+authoritative broker coverage or tax-lot report. When `IbConnectionInfo.AccountId` is set,
+requests are scoped to that account; when it is omitted, results from all IB accounts are
+accepted. Execution timestamps use TWS-local wall-clock time, carry the host's local offset, and
+are `null` when IB sends an unrecognised value.
+
+See [IB tax-lot API assessment](docs/reports/ib-tax-lot-api-assessment.md) for the API evidence
+behind these limits.
+
 ## Usage
 
 ### Fetching Historical Candles
