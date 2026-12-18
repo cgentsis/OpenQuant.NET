@@ -41,12 +41,89 @@ dotnet build
 # Run unit tests only
 dotnet test --filter "Category!=Integration"
 
-# Run integration tests only (calls live Yahoo Finance API)
+# Run integration tests only (live Yahoo Finance API and, when configured, Interactive Brokers)
 dotnet test --filter "Category=Integration"
 
 # Run all tests
 dotnet test
 ```
+
+#### Interactive Brokers integration tests
+
+The Interactive Brokers tests are opt-in and read their settings from
+`interactive-brokers.local.json` in the test output folder. Create the file in the test project
+first (it is git-ignored and copied to the output folder on the next build):
+
+```bash
+cp tests/OpenQuant.NET.Tests/Providers/InteractiveBrokers/Integration/interactive-brokers.example.json \
+   tests/OpenQuant.NET.Tests/Providers/InteractiveBrokers/Integration/interactive-brokers.local.json
+```
+
+On Windows PowerShell:
+
+```powershell
+Copy-Item `
+  tests\OpenQuant.NET.Tests\Providers\InteractiveBrokers\Integration\interactive-brokers.example.json `
+  tests\OpenQuant.NET.Tests\Providers\InteractiveBrokers\Integration\interactive-brokers.local.json
+```
+
+Set `enabled` to `true` and point it at a running TWS or IB Gateway instance:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Must be `true` for the tests to run. |
+| `host` | `127.0.0.1` | TWS or IB Gateway host. |
+| `port` | `4002` | IB Gateway paper `4002`, TWS paper `7497`, live `4001`/`7496`. |
+| `clientId` | `11` | API client id. The reconnect test also uses `clientId + 1` and `clientId + 2`. |
+| `accountId` | `null` | Optional account id; `null` uses the logged-in account. |
+| `connectTimeoutSeconds` | `10` | Socket handshake timeout. |
+| `requestTimeoutSeconds` | `30` | Per-request timeout; a timeout fails the test instead of hanging. |
+| `requireHoldings`, `requireOpenOrders`, `requireTrades` | `false` | Require the account to have data of that kind. |
+
+The tests only read data (`reqAccountSummary`, `reqAccountUpdates`, `reqAllOpenOrders`,
+`reqExecutions`), so the TWS "Read-Only API" setting can stay enabled. In TWS, add `127.0.0.1` to
+the trusted IPs and enable "ActiveX and Socket Clients".
+
+```bash
+# Builds, copies the config file, then runs only the Interactive Brokers tests
+dotnet test --filter "Category=Integration&FullyQualifiedName~InteractiveBrokers"
+```
+
+Without the config file the tests are reported as skipped; `Category!=Integration` also excludes
+them by trait, so CI never needs a gateway. Deleting the local file later is not enough on its own
+because the last copied file remains in the output folder: run `dotnet clean` or set
+`"enabled": false` instead.
+
+### Portfolio data and covered-call prerequisites
+
+`IPortfolioProvider.GetExecutionFillsAsync` and
+`IInteractiveBrokersClient.GetExecutionsAsync` expose per-fill data from IB's `reqExecutions`.
+These are execution fills, not broker tax lots.
+
+- `Symbol` remains the root or underlying symbol. Contract identity lives in `Instrument`
+  (`ConId`, `LastTradeDateOrContractMonth`, `Strike`, `Right`, `Multiplier`, `TradingClass`,
+  `Exchange`, `PrimaryExchange`, and `LocalSymbol`).
+- `Instrument.UnderlyingConId` is `null` because OpenTws.IbApi 9.79.1 does not expose the
+  underlying contract id. Never use `0` as a placeholder or infer identity from the root symbol.
+- Build a canonical OSI/OCC option symbol from validated root, expiration, right, and strike
+  fields. `LocalSymbol` is not guaranteed to use that format.
+- Parse `Instrument.Multiplier` as a number and reject zero, negative, or non-numeric values
+  before using it in any capacity calculation.
+- Do not infer assignment or exercise from an ordinary fill; those events are not identified as
+  such by the fields exposed here.
+- Combo orders can produce multiple fills under one order. Treat `ExecId` as the fill key and
+  `PermId` or `OrderReference` as the parent-order correlation key.
+- True tax-lot cost basis is not exposed by this API. Commission reports provide per-fill
+  commission and realized P&L only.
+
+Any covered-call capacity calculation built on this data is therefore indicative, not an
+authoritative broker coverage or tax-lot report. When `IbConnectionInfo.AccountId` is set,
+requests are scoped to that account; when it is omitted, results from all IB accounts are
+accepted. Execution timestamps use TWS-local wall-clock time, carry the host's local offset, and
+are `null` when IB sends an unrecognised value.
+
+See [IB tax-lot API assessment](docs/reports/ib-tax-lot-api-assessment.md) for the API evidence
+behind these limits.
 
 ## Usage
 
@@ -288,6 +365,10 @@ OpenQuant.NET/
 │       │   ├── VolumeExtra.cs                # CMF, Force Index, EOM, Klinger, MFI, PVI, PVO
 │       │   └── CandlestickPatterns.cs        # 30+ candlestick pattern recognizers
 │       ├── Providers/
+│       │   ├── InteractiveBrokers/
+│       │   │   ├── InteractiveBrokersProvider.cs  # IPortfolioProvider over the IB client
+│       │   │   ├── InteractiveBrokersClient.cs    # Socket connection and reader lifecycle
+│       │   │   └── EWrapperImpl.cs                # IB callback-to-task state machine
 │       │   └── YahooFinance/
 │       │       ├── YahooFinanceProvider.cs   # Yahoo Finance v8 chart API client
 │       │       └── Dto/                      # Internal JSON deserialization models
@@ -295,9 +376,13 @@ OpenQuant.NET/
 ├── tests/
 │   └── OpenQuant.NET.Tests/                  # xUnit tests
 │       ├── Analysis/                         # Unit tests for all indicators
-│       └── Providers/YahooFinance/
-│           ├── YahooFinanceProviderTests.cs  # Unit tests (mocked HTTP)
-│           └── Integration/                  # Integration tests (live API)
+│       └── Providers/
+│           ├── InteractiveBrokers/
+│           │   ├── EWrapperImplTests.cs      # Unit tests (callback state machine)
+│           │   └── Integration/              # Opt-in tests against TWS / IB Gateway
+│           └── YahooFinance/
+│               ├── YahooFinanceProviderTests.cs  # Unit tests (mocked HTTP)
+│               └── Integration/                  # Integration tests (live API)
 ├── Directory.Build.props                     # Shared build settings & analyzers
 ├── .editorconfig                             # Code style rules
 ├── stylecop.json                             # StyleCop configuration
