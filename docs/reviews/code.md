@@ -1,23 +1,23 @@
 ---
 type: code
-head: 403d9095ca33fbdd3373c3917b90d7dfeb0af026
+head: 6be78ace33c7799439cab5229d2dad4a4b1c549f
 scripted_verdict: pass
 advisory_notes: |-
-  Reviewer: baseline checks pass; CI reproduced NU5033 (both PackageLicenseExpression and PackageLicenseFile), then local pack exposed NU5046 (missing icon.png). Removed conflicting/invalid metadata and added a post-NBGV package-version override so the published package matches the workflow tag.
-  Devil's Advocate: the custom MSBuild target adds indirection; it is scoped to pack and guarded by PackageVersionOverride. Hosted Publish still needs a push-to-main run to confirm end to end.
+  Reviewer: baseline checks pass; README now covers the TWS/portfolio provider, prerequisites, usage, project structure, API reference, low-level alias, and account scoping. Both changed C# snippets compile against the current library. DocFX builds README with 0 errors.
+  Devil's Advocate: this is a docs-only change, so code checks are indirect evidence; the concrete additional checks are compiling the changed snippets and running DocFX against the updated README. The model property lists can drift if public models change later; keep them aligned with source in future API changes.
 approved: true
 ---
 # Review gate report - code
 
 Scripted verdict: **pass** (authoritative; advisory notes cannot change it).
 Baseline runner: `verification-before-completion`.
-Head: `403d9095ca33fbdd3373c3917b90d7dfeb0af026`.
+Head: `6be78ace33c7799439cab5229d2dad4a4b1c549f`.
 
 ## Check results
 
 | Check | Result | Output |
 | --- | --- | --- |
-| dotnet build -c Debug | PASS | Determining projects to restore...   All projects are up-to-date for restore.   OpenQuant.NET -> C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET\Debug\net11.0\OpenQuant.NET.dll   OpenQuant.NET.Tests -> C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET.Tests\Debug\net11.0\OpenQuant.NET.Tests.dll  Build succeeded.     0 Warning(s)     0 Error(s)  Time Elapsed 00:00:00.76 |
+| dotnet build -c Debug | PASS | Determining projects to restore...   All projects are up-to-date for restore.   OpenQuant.NET -> C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET\Debug\net11.0\OpenQuant.NET.dll   OpenQuant.NET.Tests -> C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET.Tests\Debug\net11.0\OpenQuant.NET.Tests.dll  Build succeeded.     0 Warning(s)     0 Error(s)  Time Elapsed 00:00:00.59 |
 | dotnet test -c Debug --filter "Category!=Integration" | PASS | Determining projects to restore...   All projects are up-to-date for restore.   OpenQuant.NET -> C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET\Debug\net11.0\OpenQuant.NET.dll   OpenQuant.NET.Tests -> C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET.Tests\Debug\net11.0\OpenQuant.NET.Tests.dll Test run for C:\Src\Personal\OpenQuant.NET\worktrees\fix-ci-cd\bin\OpenQuant.NET.Tests\Debug\net11.0\OpenQuant.NET.Tests.dll (.NETCoreApp,Version=v11.0) A total of 1 test files matched the specified pattern.  Passed!  - Failed:     0, Passed:   271, Skipped:     0, Total:   271, Duration: 2 s - OpenQuant.NET.Tests.dll (net11.0) |
 | git diff --check | PASS | - |
 
@@ -25,10 +25,12 @@ Head: `403d9095ca33fbdd3373c3917b90d7dfeb0af026`.
 
 ### Reviewer
 - Confirmed `scripted_verdict: pass` from the authoritative baseline runner: build, 271 tests, and diff check all pass.
-- Confirmed the hosted Publish failure at `Pack`: `NU5033` because `PackageLicenseExpression` and `PackageLicenseFile` were both set.
-- Local reproduction after removing `PackageLicenseFile` exposed `NU5046`: `icon.png` was declared but no icon file exists in the repo. Removed `PackageIcon`.
-- Confirmed `dotnet pack ... -p:PackageVersionOverride=0.1.99` now creates `OpenQuant.NET.0.1.99.nupkg`; nuspec contains `<version>0.1.99</version>` and `<license type="expression">MIT</license>`.
+- Compared the README against the current public TWS/portfolio API and confirmed the earlier gaps are addressed: Features, Prerequisites, Portfolio data, Usage, Project Structure, and API Reference.
+- Fixed the stale `IMarketDataProvider` example by adding the required `GetCandlesAsync` member and updated the API table to include `CancellationToken` parameters.
+- Compiled both changed C# snippets in a temporary project referencing the library: `0 Warning(s)`, `0 Error(s)`.
+- Ran `docfx docfx.json` against the updated README: `Build succeeded with warning`, `0 error(s)`. The four warnings are pre-existing link/cref warnings, not introduced by this change.
 
 ### Devil's Advocate
-- Challenge: adding an MSBuild target to override NBGV's recalculated `PackageVersion` is extra machinery. Concrete justification: the existing publish workflow tags using a commit-count version, while NBGV overrides `-p:PackageVersion` during `GenerateNuspec`; without the override, CI would publish `0.1.0-g<sha>` while tagging `v0.1.64`. The target is guarded by `PackageVersionOverride` and runs only between `GetBuildVersion` and `GenerateNuspec`.
-- Challenge: local pack success does not prove the hosted Publish step (NuGet login/push and tag) succeeds. Concrete next step: merge to `main` and watch the push-to-main Publish workflow.
+- Challenge: the code review gate's build and test checks do not compile README examples, so a docs-only change could still ship broken snippets. Concrete improvement applied: compiled the new TWS/portfolio snippet and the corrected custom-provider snippet against the real project reference.
+- Challenge: exhaustive property lists in the API Reference can drift from the source. Concrete improvement: the lists were generated from the current model records, and future public-model changes should update this section in the same PR.
+- Challenge: DocFX reported invalid-link warnings. Concrete finding: the warnings point to pre-existing `~/LICENSE` and `~/docs/reports/ib-tax-lot-api-assessment.md` links and the existing `MovingAverage` cref; this change adds no new warning and does not expand scope to fix them.
