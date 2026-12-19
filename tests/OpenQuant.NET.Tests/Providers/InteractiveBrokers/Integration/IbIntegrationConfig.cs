@@ -39,6 +39,9 @@ internal sealed class IbIntegrationConfig
     /// <summary>Gets a value indicating whether trades must be non-empty.</summary>
     public bool RequireTrades { get; init; }
 
+    /// <summary>Gets a value indicating whether historical data must be non-empty.</summary>
+    public bool RequireHistoricalData { get; init; }
+
     /// <summary>Gets the configured socket handshake timeout.</summary>
     public TimeSpan ConnectTimeout => TimeSpan.FromSeconds(ConnectTimeoutSeconds);
 

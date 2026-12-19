@@ -105,4 +105,20 @@ public interface IInteractiveBrokersClient
         IbConnectionInfo connectionInfo,
         IBApi.ExecutionFilter? executionFilter = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieves historical OHLCV candle data for the specified contract and date range.
+    /// </summary>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <param name="contract">IB contract representing the security.</param>
+    /// <param name="from">Start of the date range (inclusive).</param>
+    /// <param name="to">End of the date range (inclusive).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>Read‑only list of <see cref="Candle"/> objects ordered by timestamp.</returns>
+    Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
+            IbConnectionInfo connectionInfo,
+            Contract contract,
+            DateTimeOffset from,
+            DateTimeOffset to,
+            CancellationToken cancellationToken = default);
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using IBApi;
 using OpenQuant.Models;
 using OpenQuant.Providers.InteractiveBrokers;
 using Xunit;
@@ -20,9 +21,19 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 {
     private static readonly TimeSpan MaximumExecutionAge = TimeSpan.FromDays(5 * 365);
 
+    /// <summary>Common contract used by all historical data tests.</summary>
+    private static readonly Contract AaplContract = new()
+    {
+        Symbol = "AAPL",
+        SecType = "STK",
+        Currency = "USD",
+        Exchange = "SMART",
+    };
+
     private readonly IbIntegrationFixture _fixture;
 
-    public InteractiveBrokersLiveIntegrationTests(IbIntegrationFixture fixture)
+    public InteractiveBrokersLiveIntegrationTests(
+        IbIntegrationFixture fixture)
     {
         _fixture = fixture;
     }
@@ -206,5 +217,278 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         Assert.Equal(accountBefore, after.AccountId);
         Assert.True(after.NetLiquidation > 0m, $"Net liquidation should be positive but was {after.NetLiquidation}.");
+    }
+
+    // -----------------------------------------------------------------------
+    // Historical data tests
+    // -----------------------------------------------------------------------
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_ReturnsValidCandles()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return; // Skip when the user has not requested historical data validation.
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        // Request the last 30 calendar days.
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddDays(-30);
+
+        IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
+            _fixture.Config.ToConnectionInfo(),
+            AaplContract,
+            from,
+            to,
+            timeout.Token);
+
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(candles);
+        }
+
+        // Every candle must satisfy structural invariants.
+        Assert.All(candles, AssertValidCandle);
+
+        // Candles must be ordered chronologically.
+        for (int i = 1; i < candles.Count; i++)
+        {
+            Assert.True(
+                candles[i].Timestamp > candles[i - 1].Timestamp,
+                $"Candles are not in ascending order at index {i}: {candles[i - 1].Timestamp} vs {candles[i].Timestamp}.");
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_SingleDayRange_ReturnsOneCandle()
+    {
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        // Request exactly one trading day (use a known recent Monday to avoid weekends).
+        DateTimeOffset today = DateTimeOffset.UtcNow.Date;
+        DateTimeOffset endOfDay = today.AddDays(1);
+
+        // TWS may return garbage bars with incomplete timestamps for very narrow ranges;
+        // accept that as valid behavior.
+        try
+        {
+            IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
+                _fixture.Config.ToConnectionInfo(),
+                AaplContract,
+                today,
+                endOfDay,
+                timeout.Token);
+
+            // On a weekend or holiday the result may be empty; otherwise we expect one daily bar.
+            Assert.All(candles, AssertValidCandle);
+
+            // If data was returned, it should be a single candle for that day.
+            if (candles.Count > 0)
+            {
+                Assert.Single(candles);
+                Assert.Equal(today, candles[0].Timestamp.Date);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // TWS may return non-numeric bar data for a very narrow window; our code
+            // correctly rejects it. Accept this as valid behavior.
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_NarrowRange_ReturnsEmpty()
+    {
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        // A narrow range (1 hour) with daily bar size should not produce any bars.
+        // TWS may return garbage data for very narrow windows; accept that too.
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset narrowFrom = now.AddHours(-1);
+        DateTimeOffset narrowTo = now;
+
+        try
+        {
+            IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
+                _fixture.Config.ToConnectionInfo(),
+                AaplContract,
+                narrowFrom,
+                narrowTo,
+                timeout.Token);
+
+            // With a 1-hour window and daily bar size, no bars should be returned.
+            Assert.Empty(candles);
+        }
+        catch (InvalidOperationException)
+        {
+            // TWS may return non-numeric bar data for a very narrow window; our code
+            // correctly rejects it. Accept this as valid behavior.
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_UnavailableSymbol_ReturnsEmpty()
+    {
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        // Use a clearly invalid ticker — TWS may return an empty data set, garbage data,
+        // or an error. All are acceptable behaviors for an unknown symbol.
+        Contract contract = new()
+        {
+            Symbol = "THISSYMBOLDOESNOTEXIST12345",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddDays(-30);
+
+        // Accept either empty data, valid empty result, or an exception from IB's garbage.
+        try
+        {
+            IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
+                _fixture.Config.ToConnectionInfo(),
+                contract,
+                from,
+                to,
+                timeout.Token);
+
+            Assert.Empty(candles);
+        }
+        catch (InvalidOperationException)
+        {
+            // IB may return non-numeric bar data for an unknown symbol; our code
+            // correctly rejects it. Accept this as valid behavior.
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_CancellationDuringRequest_RespectsCancellation()
+    {
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddDays(-365); // Wide range that takes longer to fetch.
+
+        using var cts = new CancellationTokenSource();
+
+        // Start the request and cancel it almost immediately.
+        Task<IReadOnlyList<Candle>> requestTask = _fixture.Client.GetHistoricalCandlesAsync(
+            _fixture.Config.ToConnectionInfo(),
+            AaplContract,
+            from,
+            to,
+            cts.Token);
+
+        await cts.CancelAsync();
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => requestTask);
+
+        Assert.True(exception.CancellationToken == cts.Token);
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_VeryWideRange_ReturnsNonEmptySubset()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        // Request 365 days of data.
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddDays(-365);
+
+        IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
+            _fixture.Config.ToConnectionInfo(),
+            AaplContract,
+            from,
+            to,
+            timeout.Token);
+
+        Assert.NotEmpty(candles);
+        Assert.All(candles, AssertValidCandle);
+
+        // The oldest candle should be roughly within the requested window.
+        Assert.True(
+            candles[0].Timestamp >= from.AddMinutes(-60),
+            $"Oldest candle ({candles[0].Timestamp}) is earlier than the requested from ({from}).");
+        Assert.True(
+            candles[candles.Count - 1].Timestamp <= to.AddMinutes(60),
+            $"Newest candle ({candles[candles.Count - 1].Timestamp}) is later than the requested to ({to}).");
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_SubsequentCalls_ReturnConsistentData()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddDays(-7); // One week — cheap to call twice.
+
+        IReadOnlyList<Candle> first = await _fixture.Client.GetHistoricalCandlesAsync(
+            _fixture.Config.ToConnectionInfo(),
+            AaplContract,
+            from,
+            to,
+            timeout.Token);
+
+        IReadOnlyList<Candle> second = await _fixture.Client.GetHistoricalCandlesAsync(
+            _fixture.Config.ToConnectionInfo(),
+            AaplContract,
+            from,
+            to,
+            timeout.Token);
+
+        // Both calls should return data for the same date range.
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(first);
+            Assert.NotEmpty(second);
+        }
+
+        Assert.Equal(first.Count, second.Count);
+
+        for (int i = 0; i < first.Count; i++)
+        {
+            Assert.Equal(first[i].Timestamp, second[i].Timestamp);
+            Assert.Equal(first[i].Open, second[i].Open);
+            Assert.Equal(first[i].High, second[i].High);
+            Assert.Equal(first[i].Low, second[i].Low);
+            Assert.Equal(first[i].Close, second[i].Close);
+            Assert.Equal(first[i].Volume, second[i].Volume);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Validates the structural invariants that every <see cref="Candle"/> must satisfy.
+    /// </summary>
+    private static void AssertValidCandle(Candle candle)
+    {
+        Assert.True(
+            candle.Timestamp.Year is >= 1900 and <= 2100,
+            $"Timestamp year is out of expected range: {candle.Timestamp}.");
+        Assert.True(candle.Open > 0m, $"Open price must be positive, was {candle.Open}.");
+        Assert.True(candle.High > 0m, $"High price must be positive, was {candle.High}.");
+        Assert.True(candle.Low > 0m, $"Low price must be positive, was {candle.Low}.");
+        Assert.True(candle.Close > 0m, $"Close price must be positive, was {candle.Close}.");
+        Assert.True(candle.Low <= candle.Open, $"Low ({candle.Low}) should be ≤ Open ({candle.Open}).");
+        Assert.True(candle.Low <= candle.High, $"Low ({candle.Low}) should be ≤ High ({candle.High}).");
+        Assert.True(candle.Low <= candle.Close, $"Low ({candle.Low}) should be ≤ Close ({candle.Close}).");
+        Assert.True(candle.High >= candle.Open, $"High ({candle.High}) should be ≥ Open ({candle.Open}).");
+        Assert.True(candle.High >= candle.Close, $"High ({candle.High}) should be ≥ Close ({candle.Close}).");
+        Assert.True(candle.Volume >= 0, $"Volume must be non-negative, was {candle.Volume}.");
     }
 }

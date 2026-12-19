@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using IBApi;
 using OpenQuant.Models;
 using OpenQuant.Providers.InteractiveBrokers;
 
@@ -219,6 +220,9 @@ public class InteractiveBrokersProviderTests
 
         public Task<MarginInfo> GetMarginInfoAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
             Task.FromResult(_marginInfo);
+
+        public Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(IbConnectionInfo connectionInfo, Contract contract, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<Candle>>([]);
     }
 }
 }

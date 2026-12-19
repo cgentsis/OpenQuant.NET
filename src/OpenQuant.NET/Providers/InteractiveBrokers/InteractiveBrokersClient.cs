@@ -247,6 +247,37 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
+        IbConnectionInfo connectionInfo,
+        Contract contract,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
+
+        int reqId = NextRequestId();
+        Task<IReadOnlyList<Candle>> task = _wrapper.RequestHistoricalDataAsync(reqId);
+
+        // Build request parameters.
+        // IB API expects endDateTime in format "yyyymmdd hh:mm:ss" (local time).
+        // Using local time avoids the dash-format UTC interpretation bug in TWS
+        // that causes error 321 (duration miscalculation).
+        string endDateTime = to.ToString("yyyyMMdd HH:mm:ss");
+        int days = (int)Math.Ceiling((to - from).TotalHours / 24.0);
+        if (days < 1)
+        {
+            days = 1;
+        }
+
+        string durationStr = $"{days} D";
+
+        Send(() => _socket.reqHistoricalData(reqId, contract, endDateTime, durationStr, "1 day", "TRADES", 1, 1, false, null));
+        return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     public void Dispose()
     {
         if (_disposed)
