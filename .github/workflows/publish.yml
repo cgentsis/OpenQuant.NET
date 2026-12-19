@@ -58,7 +58,7 @@ jobs:
           dotnet pack ${{ env.PROJECT_PATH }} \
             --no-build \
             --configuration Release \
-            -p:PackageVersion=${{ steps.version.outputs.version }} \
+            -p:PackageVersionOverride=${{ steps.version.outputs.version }} \
             --output ./nupkg
 
       - name: NuGet login (OIDC → temporary API key)
