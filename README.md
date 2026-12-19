@@ -9,6 +9,9 @@ OpenQuant.NET is an open‑source .NET library providing unified financial data 
 - **Unified data model** – `Candle` record for OHLCV (Open, High, Low, Close, Volume) price data
 - **Provider abstraction** – `IMarketDataProvider` interface to plug in any market‑data source
 - **Yahoo Finance provider** – Built‑in provider for retrieving historical and latest candle data
+- **Portfolio provider abstraction** – `IPortfolioProvider` for read‑only account summary, holdings, open orders, trades, margin, and per‑fill execution data
+- **Interactive Brokers / TWS provider** – `InteractiveBrokersProvider` over `IInteractiveBrokersClient`/`InteractiveBrokersClient`, built on OpenTws.IbApi 9.79.1
+- **Detailed portfolio models** – `AccountSummary`, `MarginInfo`, `PortfolioHolding`, `OpenOrder`, `Trade`, `ExecutionFill`, and `Instrument` contract identity (ConId, expiration, strike, right, multiplier, exchange)
 - **Technical analysis** – 150+ indicators (now including Math Transforms, Math Operators, extra Overlap Studies, Momentum, Volume, and Volatility indicators) as chainable TPL Dataflow `TransformBlock` pipeline stages
   - Moving Averages: SMA, EMA, WMA, HMA, DEMA, TEMA, T3, TRIMA, KAMA, Median
   - Price Transforms: AVGPRICE, MEDPRICE, TYPPRICE, WCLPRICE, BOP, True Range
@@ -27,7 +30,12 @@ OpenQuant.NET is an open‑source .NET library providing unified financial data 
 
 ### Prerequisites
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download) or later
+- [.NET 11 SDK](https://dotnet.microsoft.com/download) or later (the library and tests target `net11.0`)
+- For Interactive Brokers portfolio data, a running TWS or IB Gateway with "ActiveX and Socket
+  Clients" enabled and this machine in its trusted-IP list. Read-Only API is sufficient; the
+  library only issues read requests.
+- Supply `IbConnectionInfo.Host`, `Port`, and `ClientId` (for example `127.0.0.1`, `4002`, `11`).
+  `AccountId` is optional. `OpenTws.IbApi` 9.79.1 is already referenced by the library.
 
 ### Build
 
@@ -96,9 +104,10 @@ because the last copied file remains in the output folder: run `dotnet clean` or
 
 ### Portfolio data and covered-call prerequisites
 
-`IPortfolioProvider.GetExecutionFillsAsync` and
-`IInteractiveBrokersClient.GetExecutionsAsync` expose per-fill data from IB's `reqExecutions`.
-These are execution fills, not broker tax lots.
+`IPortfolioProvider.GetExecutionFillsAsync`, `IInteractiveBrokersClient.GetExecutionsAsync`, and
+its alias `GetExecutionLotsAsync` expose per-fill data from IB's `reqExecutions`. The same provider
+also exposes account summary, margin, holdings, open orders, and simplified trades. These are
+execution fills, not broker tax lots.
 
 - `Symbol` remains the root or underlying symbol. Contract identity lives in `Instrument`
   (`ConId`, `LastTradeDateOrContractMonth`, `Strike`, `Right`, `Multiplier`, `TradingClass`,
@@ -118,9 +127,11 @@ These are execution fills, not broker tax lots.
 
 Any covered-call capacity calculation built on this data is therefore indicative, not an
 authoritative broker coverage or tax-lot report. When `IbConnectionInfo.AccountId` is set,
-requests are scoped to that account; when it is omitted, results from all IB accounts are
-accepted. Execution timestamps use TWS-local wall-clock time, carry the host's local offset, and
-are `null` when IB sends an unrecognised value.
+requests are scoped to that account. When it is omitted, account summary, margin, orders, trades,
+and executions are requested across all accounts; holdings use the first account reported by TWS
+(`managedAccounts`) because `reqAccountUpdates` requires an account string. Execution timestamps
+use TWS-local wall-clock time, carry the host's local offset, and are `null` when IB sends an
+unrecognised value.
 
 See [IB tax-lot API assessment](docs/reports/ib-tax-lot-api-assessment.md) for the API evidence
 behind these limits.
@@ -152,6 +163,46 @@ foreach (var candle in candles)
 var latest = await provider.GetLatestCandleAsync("MSFT");
 Console.WriteLine($"MSFT latest close: {latest?.Close}");
 ```
+
+### Reading Portfolio Data from TWS / IB Gateway
+
+```csharp
+using IBApi;
+using OpenQuant;
+using OpenQuant.Models;
+using OpenQuant.Providers.InteractiveBrokers;
+
+var connection = new IbConnectionInfo
+{
+    Host = "127.0.0.1",
+    Port = 4002,             // IB Gateway paper; TWS paper is 7497
+    ClientId = 11,
+    AccountId = "U1234567",  // optional; omit to use IB-reported accounts
+};
+
+using var client = new InteractiveBrokersClient(); // connects on first request
+IPortfolioProvider portfolio = new InteractiveBrokersProvider(client);
+
+var summary = await portfolio.GetAccountSummaryAsync(connection);
+var margin = await portfolio.GetMarginInfoAsync(connection);
+var holdings = await portfolio.GetHoldingsAsync(connection);
+var orders = await portfolio.GetOpenOrdersAsync(connection);
+var trades = await portfolio.GetTradesAsync(connection);
+
+// Each partial fill or combo leg has its own ExecId.
+var fills = await portfolio.GetExecutionFillsAsync(
+    connection,
+    executionFilter: new ExecutionFilter { Symbol = "AAPL" });
+
+// The low-level client also exposes GetExecutionsAsync and its GetExecutionLotsAsync alias.
+var rawFills = await client.GetExecutionsAsync(connection);
+var rawLots = await client.GetExecutionLotsAsync(connection);
+```
+
+Each `InteractiveBrokersClient` owns one socket; keep it alive for the session and dispose it with
+`using`. `Instrument` on holdings, orders, trades, and fills carries `ConId`, `Strike`, `Right`,
+`LastTradeDateOrContractMonth`, `Multiplier`, and `Exchange` for option/future identity;
+`UnderlyingConId` is always `null` with OpenTws.IbApi 9.79.1.
 
 ### Computing Technical Indicators
 
@@ -328,6 +379,13 @@ public class MyCustomProvider : IMarketDataProvider
         // Your implementation here
     }
 
+    public Task<IReadOnlyList<Candle>> GetCandlesAsync(
+        string symbol, DateTimeOffset asOf, int count,
+        CancellationToken cancellationToken = default)
+    {
+        // Your implementation here
+    }
+
     public Task<Candle?> GetLatestCandleAsync(
         string symbol, CancellationToken cancellationToken = default)
     {
@@ -344,7 +402,15 @@ OpenQuant.NET/
 │   └── OpenQuant.NET/                        # Core library
 │       ├── Models/
 │       │   ├── Candle.cs                     # OHLCV price record
-│       │   └── EnrichedCandle.cs             # Candle enriched with indicator values
+│       │   ├── EnrichedCandle.cs             # Candle enriched with indicator values
+│       │   ├── AccountSummary.cs             # IB account summary
+│       │   ├── IbConnectionInfo.cs           # IB connection settings
+│       │   ├── Instrument.cs                 # IB contract identity
+│       │   ├── ExecutionFill.cs              # Per-fill execution detail
+│       │   ├── MarginInfo.cs                 # Margin balances
+│       │   ├── OpenOrder.cs                  # Open order snapshot
+│       │   ├── PortfolioHolding.cs           # Position snapshot
+│       │   └── Trade.cs                      # Simplified execution
 │       ├── Analysis/
 │       │   ├── MovingAverage.cs              # SMA, EMA, WMA, HMA, DEMA, TEMA, T3, TRIMA, KAMA
 │       │   ├── MovingMedian.cs               # Moving Median
@@ -367,11 +433,15 @@ OpenQuant.NET/
 │       ├── Providers/
 │       │   ├── InteractiveBrokers/
 │       │   │   ├── InteractiveBrokersProvider.cs  # IPortfolioProvider over the IB client
+│       │   │   ├── IInteractiveBrokersClient.cs   # Low-level client abstraction
 │       │   │   ├── InteractiveBrokersClient.cs    # Socket connection and reader lifecycle
-│       │   │   └── EWrapperImpl.cs                # IB callback-to-task state machine
+│       │   │   ├── EWrapperImpl.cs                # IB callback-to-task state machine
+│       │   │   ├── AccountSummaryParser.cs        # Account tag parsing
+│       │   │   └── SummaryResult.cs               # Internal summary correlation
 │       │   └── YahooFinance/
 │       │       ├── YahooFinanceProvider.cs   # Yahoo Finance v8 chart API client
 │       │       └── Dto/                      # Internal JSON deserialization models
+│       ├── IPortfolioProvider.cs             # Read-only portfolio provider abstraction
 │       └── IMarketDataProvider.cs            # Provider abstraction interface
 ├── tests/
 │   └── OpenQuant.NET.Tests/                  # xUnit tests
@@ -425,9 +495,42 @@ Both are configured in `Directory.Build.props` with `TreatWarningsAsErrors=true`
 | Member | Returns | Description |
 |---|---|---|
 | `Name` | `string` | Display name of the provider |
-| `GetHistoricalCandlesAsync(symbol, from, to)` | `Task<IReadOnlyList<Candle>>` | Retrieve candles for a date range |
-| `GetCandlesAsync(symbol, asOf, count)` | `Task<IReadOnlyList<Candle>>` | Retrieve the last N trading-day candles up to a date |
-| `GetLatestCandleAsync(symbol)` | `Task<Candle?>` | Retrieve the most recent candle |
+| `GetHistoricalCandlesAsync(symbol, from, to, cancellationToken = default)` | `Task<IReadOnlyList<Candle>>` | Retrieve candles for a date range |
+| `GetCandlesAsync(symbol, asOf, count, cancellationToken = default)` | `Task<IReadOnlyList<Candle>>` | Retrieve the last N trading-day candles up to a date |
+| `GetLatestCandleAsync(symbol, cancellationToken = default)` | `Task<Candle?>` | Retrieve the most recent candle |
+
+### `IPortfolioProvider` (`OpenQuant`)
+
+| Member | Returns | Description |
+|---|---|---|
+| `Name` | `string` | Display name of the provider |
+| `GetAccountSummaryAsync(connectionInfo, cancellationToken = default)` | `Task<AccountSummary>` | Net liquidation, cash balance, and buying power |
+| `GetHoldingsAsync(connectionInfo, cancellationToken = default)` | `Task<IReadOnlyList<PortfolioHolding>>` | Current positions |
+| `GetOpenOrdersAsync(connectionInfo, cancellationToken = default)` | `Task<IReadOnlyList<OpenOrder>>` | All open orders |
+| `GetTradesAsync(connectionInfo, cancellationToken = default)` | `Task<IReadOnlyList<Trade>>` | Simplified executions |
+| `GetMarginInfoAsync(connectionInfo, cancellationToken = default)` | `Task<MarginInfo>` | Initial/maintenance margin and available funds |
+| `GetExecutionFillsAsync(connectionInfo, executionFilter = null, cancellationToken = default)` | `Task<IReadOnlyList<ExecutionFill>>` | Full per-fill detail including commission and realized P&L |
+
+### Interactive Brokers providers (`OpenQuant.Providers.InteractiveBrokers`)
+
+| Type | Description |
+|---|---|
+| `InteractiveBrokersProvider` | Sealed `IPortfolioProvider` implementation. Constructor: `InteractiveBrokersProvider(IInteractiveBrokersClient client)`. Forwards every call to the injected client. |
+| `IInteractiveBrokersClient` | Low-level contract. Mirrors the portfolio queries but exposes `GetExecutionsAsync(connectionInfo, executionFilter = null, cancellationToken = default)` and its alias `GetExecutionLotsAsync(...)` instead of `GetExecutionFillsAsync`. |
+| `InteractiveBrokersClient` | Public, disposable implementation (`IDisposable`) with a parameterless constructor; connects on first request. The `TimeSpan` timeout constructor is internal. |
+
+### `IbConnectionInfo` and portfolio models (`OpenQuant.Models`)
+
+Unless noted otherwise, all properties below are required.
+
+- `IbConnectionInfo`: `string Host`, `int Port`, `int ClientId`, `string? AccountId`.
+- `AccountSummary`: `string AccountId`, `decimal NetLiquidation`, `decimal CashBalance`, `decimal BuyingPower`, `decimal TotalCashValue`, `string Currency`.
+- `MarginInfo`: `string AccountId`, `decimal InitialMargin`, `decimal MaintenanceMargin`, `decimal AvailableFunds`.
+- `PortfolioHolding`: `string Symbol`, `decimal Quantity`, `decimal AveragePrice`, `decimal MarketPrice`, `decimal UnrealizedPnL`, `decimal RealizedPnL`, `string Currency`, `string AccountId`, `Instrument Instrument`.
+- `OpenOrder`: `int OrderId`, `string Symbol`, `decimal Quantity`, `decimal? LimitPrice` (optional), `string Status`, `DateTimeOffset SubmittedAt`, `string AccountId`, `string Action`, `string? OpenClose` (optional), `decimal FilledQuantity`, `decimal RemainingQuantity`, `Instrument Instrument`.
+- `Trade`: `int TradeId`, `string ExecId`, `string AccountId`, `string Symbol`, `decimal Quantity`, `decimal Price`, `DateTimeOffset? ExecutionTime` (optional), `string Side`, `Instrument Instrument`.
+- `ExecutionFill`: `int OrderId`, `int PermId`, `int ClientId`, `string ExecId`, `DateTimeOffset? Time` (optional), `string Account`, `string Exchange`, `string Side`, `decimal Quantity`, `decimal Price`, `decimal CumulativeQuantity`, `decimal AveragePrice`, `string Symbol`, `Instrument Instrument`, `decimal Commission`, `string CommissionCurrency`, `decimal RealizedPnL`, `decimal Yield`, `int YieldRedemptionDate`, `string ModelCode`, `string OrderReference`, `string? EconomicValueRule` (optional), `double EconomicValueMultiplier`, `string LastLiquidity`.
+- `Instrument`: `string SecurityType`, `int ConId`, `string LocalSymbol`, `string Exchange`, `string? LastTradeDateOrContractMonth`, `decimal? Strike`, `string? Right`, `string? Multiplier`, `string? Currency`, `string? TradingClass`, `string? PrimaryExchange`, `int? UnderlyingConId` (always `null` with OpenTws.IbApi 9.79.1).
 
 ### `MovingAverage`
 
