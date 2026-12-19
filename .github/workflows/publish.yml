@@ -41,8 +41,8 @@ jobs:
       - name: Determine version
         id: version
         run: |
-          # Read base version from csproj
-          BASE_VERSION=$(grep -oP '(?<=<Version>)[^<]+' ${{ env.PROJECT_PATH }})
+          # Read base version from version.json (Nerdbank.GitVersioning source of truth)
+          BASE_VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json)
           MAJOR=$(echo "$BASE_VERSION" | cut -d. -f1)
           MINOR=$(echo "$BASE_VERSION" | cut -d. -f2)
 
