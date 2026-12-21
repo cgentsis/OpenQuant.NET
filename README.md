@@ -9,6 +9,7 @@ OpenQuant.NET is an open‑source .NET library providing unified financial data 
 - **Unified data model** – `Candle` record for OHLCV (Open, High, Low, Close, Volume) price data
 - **Provider abstraction** – `IMarketDataProvider` interface to plug in any market‑data source
 - **Yahoo Finance provider** – Built‑in provider for retrieving historical and latest candle data
+- **Interactive Brokers / TWS provider** – Built‑in providers for retrieving historical candle data (`TwsHistoricalDataProvider`), portfolio/account data (`InteractiveBrokersProvider`), and low‑level API operations (`InteractiveBrokersClient`)
 - **Technical analysis** – 150+ indicators (now including Math Transforms, Math Operators, extra Overlap Studies, Momentum, Volume, and Volatility indicators) as chainable TPL Dataflow `TransformBlock` pipeline stages
   - Moving Averages: SMA, EMA, WMA, HMA, DEMA, TEMA, T3, TRIMA, KAMA, Median
   - Price Transforms: AVGPRICE, MEDPRICE, TYPPRICE, WCLPRICE, BOP, True Range
@@ -73,7 +74,7 @@ Set `enabled` to `true` and point it at a running TWS or IB Gateway instance:
 | --- | --- | --- |
 | `enabled` | `false` | Must be `true` for the tests to run. |
 | `host` | `127.0.0.1` | TWS or IB Gateway host. |
-| `port` | `4002` | IB Gateway paper `4002`, TWS paper `7497`, live `4001`/`7496`. |
+| `port` | `4002` | IB Gateway paper `4002`, IB Gateway live `4001`, TWS paper `7497`, TWS live `7496`. |
 | `clientId` | `11` | API client id. The reconnect test also uses `clientId + 1` and `clientId + 2`. |
 | `accountId` | `null` | Optional account id; `null` uses the logged-in account. |
 | `connectTimeoutSeconds` | `10` | Socket handshake timeout. |
@@ -151,6 +152,86 @@ foreach (var candle in candles)
 ```csharp
 var latest = await provider.GetLatestCandleAsync("MSFT");
 Console.WriteLine($"MSFT latest close: {latest?.Close}");
+```
+
+### Fetching Historical Candles (Interactive Brokers)
+
+```csharp
+using OpenQuant.Providers.InteractiveBrokers;
+
+// Configure the connection to TWS or IB Gateway
+var connectionInfo = new IbConnectionInfo
+{
+    Host = "127.0.0.1",
+    Port = 7497,          // TWS live: 7496, TWS paper: 7497, IB Gateway live: 4001, IB Gateway paper: 4002
+    ClientId = 1,
+    AccountId = "DU1234567",  // Optional — omit to use the logged-in account
+};
+
+// Create the client (manages the socket connection)
+var client = new InteractiveBrokersClient();
+
+// Create the historical data provider
+var dataProvider = new TwsHistoricalDataProvider(client, connectionInfo);
+
+// Fetch historical candles
+var candles = await dataProvider.GetHistoricalCandlesAsync(
+    "AAPL",
+    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+    to: DateTimeOffset.UtcNow);
+
+foreach (var candle in candles)
+{
+    Console.WriteLine($"{candle.Timestamp:yyyy-MM-dd}  O:{candle.Open}  H:{candle.High}  L:{candle.Low}  C:{candle.Close}  V:{candle.Volume}");
+}
+
+// Dispose when done
+dataProvider.Dispose();
+client.Dispose();
+```
+
+### Getting Portfolio Data (Interactive Brokers)
+
+```csharp
+using OpenQuant.Providers.InteractiveBrokers;
+
+var connectionInfo = new IbConnectionInfo
+{
+    Host = "127.0.0.1",
+    Port = 7497,          // TWS live: 7496, TWS paper: 7497, IB Gateway live: 4001, IB Gateway paper: 4002
+    ClientId = 1,
+    AccountId = "DU1234567",
+};
+
+var client = new InteractiveBrokersClient();
+var provider = new InteractiveBrokersProvider(client);
+
+// Account summary
+var summary = await provider.GetAccountSummaryAsync(connectionInfo);
+Console.WriteLine($"Net liquidation: {summary.NetLiquidation} {summary.Currency}");
+
+// Portfolio holdings
+var holdings = await provider.GetHoldingsAsync(connectionInfo);
+foreach (var holding in holdings)
+{
+    Console.WriteLine($"{holding.Instrument.LocalSymbol}: {holding.Position} @ {holding.MarketPrice}");
+}
+
+// Open orders
+var openOrders = await provider.GetOpenOrdersAsync(connectionInfo);
+
+// Recent trades
+var trades = await provider.GetTradesAsync(connectionInfo);
+
+// Margin info
+var margin = await provider.GetMarginInfoAsync(connectionInfo);
+Console.WriteLine($"Available funds: {margin.AvailableFunds}");
+
+// Execution fills (per-fill lots)
+var fills = await provider.GetExecutionFillsAsync(connectionInfo);
+
+provider.Dispose();
+client.Dispose();
 ```
 
 ### Computing Technical Indicators
@@ -552,6 +633,54 @@ Both are configured in `Directory.Build.props` with `TreatWarningsAsErrors=true`
 ### `CandlestickPatterns`
 
 59 pattern recognizers including: `Doji`, `DragonflyDoji`, `GravestoneDoji`, `LongLeggedDoji`, `Hammer`, `InvertedHammer`, `HangingMan`, `ShootingStar`, `Marubozu`, `ClosingMarubozu`, `SpinningTop`, `Engulfing`, `Harami`, `HaramiCross`, `Piercing`, `DarkCloudCover`, `MorningStar`, `EveningStar`, `MorningDojiStar`, `EveningDojiStar`, `ThreeWhiteSoldiers`, `ThreeBlackCrows`, `LongLine`, `ShortLine`, `DojiStar`, `BeltHold`, `Kicking`, `MatchingLow`, `HomingPigeon`, `Counterattack`, `RickshawMan`, `HighWave`, `Tristar`, `StickSandwich`, `Thrusting`, `InNeck`, `OnNeck`, `SeparatingLines`, `TwoCrows`, `ThreeInside`, `ThreeLineStrike`, `ThreeStarsInSouth`, `AbandonedBaby`, `AdvanceBlock`, `Breakaway`, `ConcealingBabySwallow`, `GapSideSideWhite`, `Hikkake`, `HikkakeMod`, `IdenticalThreeCrows`, `KickingByLength`, `LadderBottom`, `MatHold`, `RisingFallingThreeMethods`, `StalledPattern`, `Takuri`, `TasukiGap`, `Unique3River`, `UpsideGap2Crows`, `XSideGap3Methods`.
+
+### `IbConnectionInfo`
+
+| Property | Type | Description |
+|---|---|---|
+| `Host` | `string` (required) | Hostname or IP address of the TWS / IB Gateway instance |
+| `Port` | `int` (required) | API server port — TWS live `7496`, TWS paper `7497`, IB Gateway live `4001`, IB Gateway paper `4002` |
+| `ClientId` | `int` (required) | Client identifier to distinguish this client from others |
+| `AccountId` | `string?` | IB account identifier (e.g. `"U1234567"`); omit to use the logged-in account |
+
+### `TwsHistoricalDataProvider`
+
+Implements `IMarketDataProvider` using the Interactive Brokers API. Defaults to US stock contracts (`SecType = "STK"`, `Currency = "USD"`, `Exchange = "SMART"`).
+
+| Member | Returns | Description |
+|---|---|---|
+| `Name` | `string` | Always `"Interactive Brokers"` |
+| `GetHistoricalCandlesAsync(symbol, from, to)` | `Task<IReadOnlyList<Candle>>` | Retrieve candles for a date range. `to` must be later than `from`. |
+| `GetCandlesAsync(symbol, asOf, count)` | `Task<IReadOnlyList<Candle>>` | Retrieve the last N trading-day candles up to a date. |
+| `GetLatestCandleAsync(symbol)` | `Task<Candle?>` | Retrieve the most recent candle. Uses a 2-hour lookback window. |
+
+### `InteractiveBrokersClient`
+
+Low-level client over the official OpenTws.IbApi library. Manages a single socket connection and translates IB callbacks into task-based methods.
+
+| Member | Returns | Description |
+|---|---|---|
+| `GetAccountSummaryAsync(connectionInfo)` | `Task<AccountSummary>` | Net liquidation, cash balance, buying power |
+| `GetHoldingsAsync(connectionInfo)` | `Task<IReadOnlyList<PortfolioHolding>>` | Current portfolio positions |
+| `GetOpenOrdersAsync(connectionInfo)` | `Task<IReadOnlyList<OpenOrder>>` | All open orders |
+| `GetTradesAsync(connectionInfo)` | `Task<IReadOnlyList<Trade>>` | Recent executions (simplified) |
+| `GetMarginInfoAsync(connectionInfo)` | `Task<MarginInfo>` | Initial/maintenance margin, available funds |
+| `GetExecutionsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Full execution lots with commission and P&L |
+| `GetHistoricalCandlesAsync(connectionInfo, contract, from, to)` | `Task<IReadOnlyList<Candle>>` | Historical OHLCV for a specific `IBApi.Contract` |
+
+### `InteractiveBrokersProvider`
+
+Implements `IPortfolioProvider` using an `InteractiveBrokersClient`. Provides a high-level interface for portfolio and account data.
+
+| Member | Returns | Description |
+|---|---|---|
+| `Name` | `string` | Always `"Interactive Brokers"` |
+| `GetAccountSummaryAsync(connectionInfo)` | `Task<AccountSummary>` | Account summary |
+| `GetHoldingsAsync(connectionInfo)` | `Task<IReadOnlyList<PortfolioHolding>>` | Portfolio holdings |
+| `GetOpenOrdersAsync(connectionInfo)` | `Task<IReadOnlyList<OpenOrder>>` | Open orders |
+| `GetTradesAsync(connectionInfo)` | `Task<IReadOnlyList<Trade>>` | Recent trades |
+| `GetMarginInfoAsync(connectionInfo)` | `Task<MarginInfo>` | Margin information |
+| `GetExecutionFillsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Execution fills |
 
 ### `YahooFinanceProvider`
 

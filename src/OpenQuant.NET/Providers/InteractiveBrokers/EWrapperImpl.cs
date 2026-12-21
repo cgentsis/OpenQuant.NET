@@ -622,13 +622,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 return;
             }
 
-            // Clear on the first batch so that repeated calls (IB sometimes sends multiple
-            // batches for different bar sizes) do not accumulate stale data.
-            if (state.Bars.Count == 0)
-            {
-                state.Bars.Clear();
-            }
-
             if (!TryParseBar(state, bar))
             {
                 FailHistoricalDataLocked(state, "IB historical data contained a non-numeric bar value.");
@@ -1388,11 +1381,11 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             return false;
         }
 
-        // Parse the IB timestamp (format: "yyyyMMdd HH:mm:ss").
+        // Parse the IB timestamp (format: "yyyyMMdd HH:mm:ss" or "yyyyMMdd" for daily bars).
         if (string.IsNullOrWhiteSpace(bar.Time)
             || !DateTimeOffset.TryParseExact(
                 bar.Time,
-                "yyyyMMdd HH:mm:ss",
+                new[] { "yyyyMMdd HH:mm:ss", "yyyyMMdd" },
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeLocal,
                 out DateTimeOffset timestamp))

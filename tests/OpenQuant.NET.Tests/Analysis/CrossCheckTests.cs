@@ -55,8 +55,8 @@ public class CrossCheckTests
             aroonOscValues);
 
         // Run Python reference script and assert no mismatches
-        var exitCode = RunReferenceScript(csvPath);
-        Assert.Equal(0, exitCode);
+        var output = RunReferenceScript(csvPath);
+        Assert.Contains("All indicators match reference within tolerance.", output);
     }
 
     private static List<Candle> GenerateCandles()
@@ -192,11 +192,9 @@ public class CrossCheckTests
         return csvPath;
     }
 
-    private static int RunReferenceScript(string csvPath)
+    private static string RunReferenceScript(string csvPath)
     {
-        // Resolve the absolute path to the Python reference script, which resides at the repository root.
-        // The test binary runs from bin/Debug/...; navigate up to the solution directory.
-        var scriptPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "..", "..", "cross_check_ref.py"));
+        var scriptPath = ResolveReferenceScriptPath();
         var startInfo = new System.Diagnostics.ProcessStartInfo
         {
             FileName = "python",
@@ -204,13 +202,88 @@ public class CrossCheckTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
-            WorkingDirectory = Directory.GetCurrentDirectory(),
+            WorkingDirectory = Path.GetDirectoryName(scriptPath) ?? Directory.GetCurrentDirectory(),
         };
-        using var proc = System.Diagnostics.Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start python process");
-        proc.WaitForExit();
 
-        // Optionally capture output for debugging (not used in test assertions)
-        return proc.ExitCode;
+        using var proc = System.Diagnostics.Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Failed to start python process");
+
+        // Drain both redirected streams while the process runs. Without this, a
+        // chatty child can fill the pipe buffer and deadlock before WaitForExit().
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+
+        if (!proc.WaitForExit((int)TimeSpan.FromMinutes(2).TotalMilliseconds))
+        {
+            try
+            {
+                proc.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // Process already exited.
+            }
+
+            proc.WaitForExit();
+        }
+
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
+
+        if (proc.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"Python reference script failed with exit code {proc.ExitCode}.{Environment.NewLine}" +
+                $"Script: {scriptPath}{Environment.NewLine}" +
+                $"Stdout:{Environment.NewLine}{stdout}{Environment.NewLine}" +
+                $"Stderr:{Environment.NewLine}{stderr}");
+        }
+
+        return stdout;
+    }
+
+    private static string ResolveReferenceScriptPath()
+    {
+        const string fileName = "cross_check_ref.py";
+
+        // Prefer locations derived from the test binary / current directory.
+        var candidates = new List<string>
+        {
+            Path.Combine(AppContext.BaseDirectory, fileName),
+            Path.Combine(Directory.GetCurrentDirectory(), fileName),
+            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "..", "..", fileName)),
+        };
+
+        static void AddParents(List<string> list, string start)
+        {
+            var dir = new DirectoryInfo(start);
+            for (var i = 0; i < 8 && dir is not null; i++)
+            {
+                list.Add(Path.Combine(dir.FullName, fileName));
+                dir = dir.Parent;
+            }
+        }
+
+        AddParents(candidates, AppContext.BaseDirectory);
+        AddParents(candidates, Directory.GetCurrentDirectory());
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in candidates)
+        {
+            var full = Path.GetFullPath(candidate);
+            if (!seen.Add(full))
+            {
+                continue;
+            }
+
+            if (File.Exists(full))
+            {
+                return full;
+            }
+        }
+
+        throw new FileNotFoundException(
+            $"Could not locate {fileName}. Searched:{Environment.NewLine}{string.Join(Environment.NewLine, seen)}");
     }
 
     private static string FormatDecimal(decimal? value)

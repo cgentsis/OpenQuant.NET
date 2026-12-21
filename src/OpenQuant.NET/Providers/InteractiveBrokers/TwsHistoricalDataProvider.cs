@@ -54,8 +54,9 @@ public sealed class TwsHistoricalDataProvider : IMarketDataProvider
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
 
-        // Fetch extra calendar days to account for weekends/holidays (≈1.5× trading days).
-        var calendarDays = (int)Math.Ceiling(count * 1.5) + 10;
+        // Fetch extra calendar days to account for weekends/holidays (≈1.3× trading days
+        // plus a fixed buffer for market closures).
+        var calendarDays = (int)Math.Ceiling(count * 1.3) + 5;
         var from = asOf.AddDays(-calendarDays);
 
         var allCandles = await GetHistoricalCandlesAsync(symbol, from, asOf, cancellationToken).ConfigureAwait(false);
@@ -73,20 +74,27 @@ public sealed class TwsHistoricalDataProvider : IMarketDataProvider
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
+
         var to = DateTimeOffset.UtcNow;
-        var from = to.AddDays(-1);
+
+        // Use a 2-hour lookback window to fetch the most recent bar without pulling an
+        // excessive range. The last candle in the returned list is the latest available.
+        var from = to.AddHours(-2);
+
         var candles = await GetHistoricalCandlesAsync(symbol, from, to, cancellationToken).ConfigureAwait(false);
         return candles.Count > 0 ? candles[^1] : null;
     }
 
     private static Contract BuildContract(string symbol)
     {
-        // Default to a US stock contract.
+        // Default to a US stock contract. Exchange = "SMART" is required for
+        // historical data requests; without it TWS may silently discard the request.
         return new Contract
         {
             Symbol = symbol,
             SecType = "STK",
             Currency = "USD",
+            Exchange = "SMART",
         };
     }
 }

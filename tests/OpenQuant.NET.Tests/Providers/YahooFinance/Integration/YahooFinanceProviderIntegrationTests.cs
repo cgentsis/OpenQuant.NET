@@ -9,20 +9,26 @@ public class YahooFinanceCollection : ICollectionFixture<YahooFinanceFixture>
 
 public sealed class YahooFinanceFixture : IDisposable
 {
+    private readonly HttpClient _httpClient;
+
     public YahooFinanceFixture()
     {
-        HttpClient = new HttpClient();
-        HttpClient.DefaultRequestHeaders.UserAgent.ParseAdd("OpenQuant.NET/0.1.0");
-        Provider = new YahooFinanceProvider(HttpClient);
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+        };
+        _httpClient = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(30) };
+        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("OpenQuant.NET/0.1.0");
+        Provider = new YahooFinanceProvider(_httpClient);
     }
 
-    public HttpClient HttpClient { get; }
+    public HttpClient HttpClient => _httpClient;
 
     public YahooFinanceProvider Provider { get; }
 
     public void Dispose()
     {
-        HttpClient.Dispose();
+        _httpClient.Dispose();
     }
 }
 
