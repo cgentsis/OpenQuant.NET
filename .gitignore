@@ -55,3 +55,6 @@ nunit-*.xml
 
 # Local Interactive Brokers integration test settings (copy interactive-brokers.example.json)
 tests/OpenQuant.NET.Tests/Providers/InteractiveBrokers/Integration/interactive-brokers.local.json
+
+# Local review gate reports
+docs/reviews/code.md

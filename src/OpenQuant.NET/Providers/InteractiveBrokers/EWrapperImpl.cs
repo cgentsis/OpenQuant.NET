@@ -9,6 +9,7 @@ using OpenQuant.Models;
 
 #pragma warning disable SA1214 // Readonly fields should appear before non-readonly fields — natural grouping of related fields takes precedence
 #pragma warning disable SA1204 // Static and instance helpers are grouped by purpose rather than access modifier
+#pragma warning disable SA1505 // Opening brace should not be followed by a blank line
 
 namespace OpenQuant.Providers.InteractiveBrokers;
 
@@ -20,6 +21,7 @@ namespace OpenQuant.Providers.InteractiveBrokers;
 /// </summary>
 internal sealed class EWrapperImpl : DefaultEWrapper
 {
+
     /// <summary>
     /// Largest magnitude that converts to <see cref="decimal"/> without rounding above
     /// <see cref="decimal.MaxValue"/> (which is ≈7.9228e28).
@@ -49,18 +51,33 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     };
 
     private readonly Lock _lock = new();
+
     private readonly Dictionary<int, AccountSummaryState> _accountSummaries = new();
+
     private readonly Dictionary<int, TradesState> _trades = new();
+
     private readonly Dictionary<int, ExecutionLotsState> _executionLots = new();
+
     private readonly Dictionary<string, CommissionReport> _pendingCommissions = new();
+
     private readonly List<string> _managedAccounts = new();
+
     private HoldingsState? _holdings;
+
     private OpenOrdersState? _openOrdersState;
+
     private OpenOrdersState? _drainingOpenOrdersState;
+
     private TaskCompletionSource<bool>? _drainTask;
+
+    private HistoricalDataState? _historicalData;
+
     private TaskCompletionSource<bool> _apiReady = CreateApiReadySource();
+
     private string _accountCurrency = "USD";
+
     private string _primaryAccount = string.Empty;
+
     private string? _lastError;
 
     /// <summary>
@@ -134,6 +151,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 bool failed = FailAccountSummary(id, exception);
                 failed |= FailTrades(id, exception);
                 failed |= FailExecutions(id, exception);
+                failed |= FailHistoricalData(id, exception);
 
                 if (!failed)
                 {
@@ -594,6 +612,58 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <inheritdoc/>
+    public override void historicalData(int reqId, IBApi.Bar bar)
+    {
+        lock (_lock)
+        {
+            if (_historicalData is not { } state)
+            {
+                Console.Error.WriteLine($"[IB] historicalData for reqId {reqId} with no pending request.");
+                return;
+            }
+
+            if (!TryParseBar(state, bar))
+            {
+                FailHistoricalDataLocked(state, "IB historical data contained a non-numeric bar value.");
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void historicalDataUpdate(int reqId, IBApi.Bar bar)
+    {
+        lock (_lock)
+        {
+            if (_historicalData is not { } state)
+            {
+                Console.Error.WriteLine($"[IB] historicalDataUpdate for reqId {reqId} with no pending request.");
+                return;
+            }
+
+            if (!TryParseBar(state, bar))
+            {
+                FailHistoricalDataLocked(state, "IB historical data update contained a non-numeric bar value.");
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void historicalDataEnd(int reqId, string start, string end)
+    {
+        lock (_lock)
+        {
+            if (_historicalData is not { } state)
+            {
+                Console.Error.WriteLine($"[IB] historicalDataEnd for reqId {reqId} with no pending request.");
+                return;
+            }
+
+            _historicalData = null;
+            state.Completion.TrySetResult(state.Bars.AsReadOnly());
+        }
+    }
+
+    /// <inheritdoc/>
     public override void commissionReport(CommissionReport commissionReport)
     {
         lock (_lock)
@@ -839,6 +909,41 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 {
                     _pendingCommissions.Remove(fill.ExecId, out _);
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Registers a pending historical data request.
+    /// </summary>
+    /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <returns>A task completed by <c>historicalDataEnd</c> or faulted by an error callback.</returns>
+    internal Task<IReadOnlyList<Candle>> RequestHistoricalDataAsync(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_historicalData is { } previous)
+            {
+                previous.Completion.TrySetException(new InvalidOperationException("A historical data request is already pending."));
+            }
+
+            var state = new HistoricalDataState();
+            _historicalData = state;
+            return state.Completion.Task;
+        }
+    }
+
+    /// <summary>
+    /// Removes the pending historical data request and cancels its task.
+    /// </summary>
+    internal void AbandonHistoricalDataAsync()
+    {
+        lock (_lock)
+        {
+            if (_historicalData is { } state)
+            {
+                _historicalData = null;
+                state.Completion.TrySetCanceled();
             }
         }
     }
@@ -1139,7 +1244,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <summary>
     /// Fails and removes every pending request. Callers must hold <see cref="_lock"/>.
     /// </summary>
-    /// <param name="exception">The exception to surface to callers.</param>
+    /// <param name="exception">The exception to surface.</param>
     private void FailAllPendingLocked(Exception exception)
     {
         foreach (AccountSummaryState state in _accountSummaries.Values)
@@ -1176,6 +1281,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             _drainTask = null;
             drainState.Completion.TrySetException(exception);
         }
+
+        _historicalData?.Completion.TrySetException(exception);
+        _historicalData = null;
     }
 
     /// <summary>
@@ -1226,6 +1334,86 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         }
 
         state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
+    /// Fails the pending historical data request if one is active. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="reqId">The request identifier (used for logging).</param>
+    /// <param name="exception">The exception to surface.</param>
+    /// <returns><c>true</c> when a request was failed.</returns>
+    private bool FailHistoricalData(int reqId, Exception exception)
+    {
+        if (_historicalData is not { } state)
+        {
+            return false;
+        }
+
+        Console.Error.WriteLine($"[IB] historical data error id={reqId}: {exception.Message}");
+        _historicalData = null;
+        state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
+    /// Fails a pending historical data request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending historical data state.</param>
+    /// <param name="detail">The failure detail.</param>
+    private void FailHistoricalDataLocked(HistoricalDataState state, string detail)
+    {
+        _historicalData = null;
+        state.Completion.TrySetException(new InvalidOperationException(detail));
+    }
+
+    /// <summary>
+    /// Parses an IB <see cref="IBApi.Bar"/> into a <see cref="Candle"/> and appends it
+    /// to the pending bar list. Returns <c>false</c> when any bar value is non-numeric.
+    /// </summary>
+    /// <param name="state">The pending historical data state.</param>
+    /// <param name="bar">The raw bar from IB.</param>
+    /// <returns><c>true</c> when the bar was successfully parsed.</returns>
+    private static bool TryParseBar(HistoricalDataState state, IBApi.Bar bar)
+    {
+        if (bar is null)
+        {
+            return false;
+        }
+
+        // Parse the IB timestamp (format: "yyyyMMdd HH:mm:ss" or "yyyyMMdd" for daily bars).
+        if (string.IsNullOrWhiteSpace(bar.Time)
+            || !DateTimeOffset.TryParseExact(
+                bar.Time,
+                new[] { "yyyyMMdd HH:mm:ss", "yyyyMMdd" },
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeLocal,
+                out DateTimeOffset timestamp))
+        {
+            Console.Error.WriteLine($"[IB] could not parse historical bar timestamp '{bar.Time}'.");
+            return false;
+        }
+
+        // Convert OHLCV values using the same safe decimal conversion as other callbacks.
+        if (!TryToDecimal(bar.Open, out decimal open)
+            || !TryToDecimal(bar.High, out decimal high)
+            || !TryToDecimal(bar.Low, out decimal low)
+            || !TryToDecimal(bar.Close, out decimal close)
+            || bar.Volume < 0)
+        {
+            return false;
+        }
+
+        state.Bars.Add(new Candle
+        {
+            Timestamp = timestamp,
+            Open = open,
+            High = high,
+            Low = low,
+            Close = close,
+            Volume = bar.Volume,
+        });
+
         return true;
     }
 
@@ -1333,5 +1521,20 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
             Completion.TrySetResult(new List<OpenOrder>(Orders).AsReadOnly());
         }
+    }
+
+    /// <summary>
+    /// Mutable state for a single historical data request.
+    /// </summary>
+    private sealed class HistoricalDataState
+    {
+        public HistoricalDataState()
+        {
+            Completion = new TaskCompletionSource<IReadOnlyList<Candle>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public TaskCompletionSource<IReadOnlyList<Candle>> Completion { get; }
+
+        public List<Candle> Bars { get; } = new();
     }
 }

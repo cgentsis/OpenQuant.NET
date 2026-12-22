@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -247,6 +248,43 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
+        IbConnectionInfo connectionInfo,
+        Contract contract,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
+
+        if (to <= from)
+        {
+            throw new ArgumentOutOfRangeException(nameof(to), "The 'to' parameter must be later than the 'from' parameter.");
+        }
+
+        int reqId = NextRequestId();
+        Task<IReadOnlyList<Candle>> task = _wrapper.RequestHistoricalDataAsync(reqId);
+
+        // Build request parameters.
+        // IB API expects endDateTime in format "yyyymmdd hh:mm:ss tz" where tz is the
+        // timezone name (e.g. "UTC", "US/Eastern"). We intentionally use the local time
+        // without a timezone suffix to avoid TWS error 321 ("Bad Timezone") which occurs
+        // when the timezone field is ambiguous or unsupported.
+        string endDateTime = to.ToString("yyyyMMdd HH:mm:ss", CultureInfo.InvariantCulture);
+        int days = (int)Math.Ceiling((to - from).TotalHours / 24.0);
+        if (days < 1)
+        {
+            days = 1;
+        }
+
+        string durationStr = $"{days} D";
+
+        Send(() => _socket.reqHistoricalData(reqId, contract, endDateTime, durationStr, "1 day", "TRADES", 1, 1, false, null));
+        return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     public void Dispose()
     {
         if (_disposed)
@@ -443,6 +481,7 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
 
                 if (!_socket.IsConnected())
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     string detail = string.IsNullOrEmpty(_wrapper.LastError) ? string.Empty : $" Last error: {_wrapper.LastError}";
                     throw new InvalidOperationException(
                         $"Failed to connect to Interactive Brokers at {connectionInfo.Host}:{connectionInfo.Port} " +

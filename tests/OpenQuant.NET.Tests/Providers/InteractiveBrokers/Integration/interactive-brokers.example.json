@@ -8,5 +8,6 @@
   "requestTimeoutSeconds": 30,
   "requireHoldings": false,
   "requireOpenOrders": false,
-  "requireTrades": false
+  "requireTrades": false,
+  "requireHistoricalData": false
 }

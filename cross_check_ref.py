@@ -83,14 +83,24 @@ def aroon(highs, lows, period, idx):
         return None, None, None
     high_window = highs[idx+1-period-1:idx+1]  # period+1 values
     low_window = lows[idx+1-period-1:idx+1]
-    # index of most recent (newest) bar is period (0-based from oldest)
-    high_max = max(high_window)
-    low_min = min(low_window)
-    # bars since highest high
-    high_idx = high_window.index(high_max)  # idx from oldest
-    low_idx = low_window.index(low_min)
-    up = ((period - high_idx) / period) * 100.0
-    down = ((period - low_idx) / period) * 100.0
+    # Select the most recent occurrence of each extreme, matching Aroon's
+    # recency semantics and TA-Lib's tie-breaking.
+    high_max = high_window[0]
+    high_idx = 0
+    for window_idx, value in enumerate(high_window):
+        if value >= high_max:
+            high_max = value
+            high_idx = window_idx
+
+    low_min = low_window[0]
+    low_idx = 0
+    for window_idx, value in enumerate(low_window):
+        if value <= low_min:
+            low_min = value
+            low_idx = window_idx
+
+    up = (high_idx / period) * 100.0
+    down = (low_idx / period) * 100.0
     osc = up - down
     return up, down, osc
 
