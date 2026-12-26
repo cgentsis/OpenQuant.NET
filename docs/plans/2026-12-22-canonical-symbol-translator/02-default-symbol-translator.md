@@ -1,0 +1,59 @@
+# 02 — Translator interfaces and default rules
+
+## Goal
+
+Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` with deterministic offline rules covering US stocks, international equities, indices, FX, crypto, options, and futures, plus reverse mapping and explicit failure on unsupported/ambiguous input.
+
+## Acceptance criteria
+
+- `IYahooSymbolTranslator`, `IIbContractTranslator`, `ISymbolTranslator`, and `DefaultSymbolTranslator` match the locked API contract in `index.md`.
+- `DefaultSymbolTranslator.Instance` returns a shared stateless instance; public parameterless constructor also works.
+- All mapping rules in `index.md` ("Mapping rules") are implemented in both forward directions (`ToYahooSymbol`, `ToIbContract`) and reverse directions (`FromYahooSymbol`, `FromIbContract`) where supported:
+  - US class shares: `BRK.B` -> `BRK-B` / `Contract { Symbol = "BRK B", SecType = "STK", Currency = "USD", Exchange = "SMART" }`.
+  - Curated MIC table (9 entries) for international equities, both directions.
+  - Index table (5 entries), both directions.
+  - Generic FX `<BASE>.<QUOTE>` and crypto `<BASE>.<QUOTE>` rules, both directions.
+  - Options -> IB `Contract` (expiry `yyyyMMdd`, right `C`/`P`, multiplier `"100"`); Yahoo throws `SymbolTranslationException`.
+  - Futures -> IB `Contract` (mapped exchange, expiry `yyyyMMdd`) and Yahoo `...=F` for curated roots (`ES`, `NQ`, `YM`, `CL`, `GC`); unmapped throws.
+- Unsupported, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol`. No silent fallback or guessing.
+- Round-trip tests pass for supported cases in both directions.
+- Null arguments to public methods throw `ArgumentNullException`.
+- All public types and members have XML documentation; build has 0 warnings, 0 errors.
+
+## Files/areas to change
+
+- `src/OpenQuant.NET/Symbols/IYahooSymbolTranslator.cs`
+- `src/OpenQuant.NET/Symbols/IIbContractTranslator.cs`
+- `src/OpenQuant.NET/Symbols/ISymbolTranslator.cs`
+- `src/OpenQuant.NET/Symbols/DefaultSymbolTranslator.cs`
+- `tests/OpenQuant.NET.Tests/Symbols/DefaultSymbolTranslatorTests.cs`
+
+## Architecture impact
+
+Implements the translation layer described in `ARCHITECTURE.md` ("Planned symbol layer" and "Design rules"). No changes to existing providers.
+
+## Dependencies and order
+
+- Depends on: T01 (`CanonicalSymbol`, `AssetClass`, `OptionRight`, `SymbolTranslationException`).
+- Blocks: T03, T04.
+- Sequence: 2 (after T01 lands; T03/T04 can be drafted in parallel against the locked contract).
+
+## Verification/tests
+
+- Table-driven xUnit tests for every mapping entry (forward + reverse), class-share normalization, options, futures, FX, crypto, and error cases (unknown suffix, unknown MIC, unsupported Yahoo option, ambiguous/null input, round-trip equality).
+- `dotnet build -c Debug`
+- `dotnet test tests/OpenQuant.NET.Tests --no-build --filter "FullyQualifiedName~DefaultSymbolTranslatorTests"`
+
+## Risks and rollback
+
+- Risk: IB `Contract` fields not populated consistently (e.g. missing `Exchange` causes TWS to discard requests, as seen in the PR #40 work). Mitigation: every `ToIbContract` result sets `Symbol`, `SecType`, `Currency`, and `Exchange`; assert this in tests.
+- Risk: ambiguous reverse mapping of `BRK B` vs a company whose name contains a space. Mitigation: restrict class-share space rule to a single trailing token matching `[A-Z]` and document the heuristic; throw on multi-token ambiguity.
+- Rollback: delete the five new files; providers remain unchanged.
+
+## Estimate/size
+
+L
+
+## Milestone mapping
+
+M1 — Canonical core

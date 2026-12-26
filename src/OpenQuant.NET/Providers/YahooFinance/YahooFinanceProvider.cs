@@ -3,6 +3,7 @@ using System.Text.Json;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
 using OpenQuant.Providers.YahooFinance.Dto;
+using OpenQuant.Symbols;
 
 namespace OpenQuant.Providers.YahooFinance;
 
@@ -11,7 +12,7 @@ namespace OpenQuant.Providers.YahooFinance;
 /// OHLCV candle data and option premium prices from Yahoo Finance.
 /// Uses the public v8 chart API for candles and the v7 options API for option quotes.
 /// </summary>
-public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
+public sealed class YahooFinanceProvider : ICanonicalMarketDataProvider, IOptionsProvider
 {
     /// <summary>
     /// Browser-like User-Agent header required by Yahoo's crumb and option endpoints (they return 429 otherwise).
@@ -24,6 +25,7 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
     private readonly HttpClient _httpClient;
     private readonly Uri _baseUri;
     private readonly RetryOptions _retryOptions;
+    private readonly ISymbolTranslator _translator;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="YahooFinanceProvider"/> class.
@@ -32,11 +34,13 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
     /// <param name="httpClient">The <see cref="HttpClient"/> used to call the Yahoo Finance API.</param>
     /// <param name="baseUri">Optional base URI override for the Yahoo Finance chart API.</param>
     /// <param name="retryOptions">Optional retry policy configuration. Defaults to a new <see cref="RetryOptions"/>.</param>
-    public YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, RetryOptions? retryOptions = null)
+    /// <param name="translator">Optional translator for canonical symbol resolution. Defaults to <see cref="DefaultSymbolTranslator"/> when <c>null</c>.</param>
+    public YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, RetryOptions? retryOptions = null, ISymbolTranslator? translator = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _baseUri = baseUri ?? DefaultBaseUri;
         _retryOptions = retryOptions ?? new RetryOptions();
+        _translator = translator ?? DefaultSymbolTranslator.Instance;
     }
 
     /// <summary>
@@ -304,6 +308,44 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
                 contract.Ask,
                 contract.LastPrice));
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
+        CanonicalSymbol symbol,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(symbol);
+
+        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        return await GetHistoricalCandlesAsync(yahooSymbol, from, to, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Candle>> GetCandlesAsync(
+        CanonicalSymbol symbol,
+        DateTimeOffset asOf,
+        int count,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+
+        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        return await GetCandlesAsync(yahooSymbol, asOf, count, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<Candle?> GetLatestCandleAsync(
+        CanonicalSymbol symbol,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(symbol);
+
+        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        return await GetLatestCandleAsync(yahooSymbol, cancellationToken).ConfigureAwait(false);
     }
 
     private static List<Candle> ParseCandles(YahooChartResponse response)

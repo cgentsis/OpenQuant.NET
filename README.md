@@ -476,6 +476,117 @@ public class MyCustomProvider : IMarketDataProvider
 }
 ```
 
+## Canonical Symbols
+
+A provider-neutral `CanonicalSymbol` type (`OpenQuant.Symbols`) lets you use one symbol vocabulary across `YahooFinanceProvider` and `TwsHistoricalDataProvider`. Instead of provider-specific tickers (`BRK-B` on Yahoo vs `BRK B` on IB), callers pass a structured `CanonicalSymbol` that encodes root, asset class, currency, exchange MIC, and (for derivatives) expiration, strike, right, and multiplier.
+
+### `CanonicalSymbol` fields
+
+| Property | Type | Description |
+|---|---|---|
+| `Root` | `string` | Uppercased symbol root (e.g. `AAPL`, `BRK.B`) |
+| `AssetClass` | `AssetClass` | `Stock`, `Index`, `Option`, `Future`, `Forex`, or `Crypto` |
+| `Currency` | `string?` | 3-letter currency code; defaults to `USD` for US stocks |
+| `ExchangeMic` | `string?` | ISO 10383 MIC code (e.g. `XNYS`, `XNAS`); `null` = home listing |
+| `Expiration` | `DateOnly?` | Option/future expiration date |
+| `Strike` | `decimal?` | Option strike price |
+| `Right` | `OptionRight?` | `Call` or `Put` (option only) |
+| `Multiplier` | `string?` | Contract multiplier (e.g. `"100"` for equity options) |
+
+Class shares use `.` in the canonical root (`BRK.B`); the default translator converts this to `-` for Yahoo (`BRK-B`) and to a space for IB (`BRK B`).
+
+### Examples
+
+Both providers implement `ICanonicalMarketDataProvider` (which extends `IMarketDataProvider`) and accept an optional `ISymbolTranslator` in their constructors. When omitted, both use `DefaultSymbolTranslator.Instance`.
+
+#### Yahoo Finance
+
+```csharp
+using OpenQuant;
+using OpenQuant.Symbols;
+using OpenQuant.Providers.YahooFinance;
+
+using var httpClient = new HttpClient();
+var provider = new YahooFinanceProvider(httpClient);
+
+// US stock with class share
+var brkB = new CanonicalSymbol("BRK.B");
+var candles = await provider.GetHistoricalCandlesAsync(
+    brkB,
+    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+    to: DateTimeOffset.UtcNow);
+
+// FX pair (currency is the quote)
+var eurUsd = new CanonicalSymbol("EUR.USD", AssetClass.Forex, currency: "USD");
+var latest = await provider.GetLatestCandleAsync(eurUsd);
+
+// Crypto (currency is the quote)
+var btcUsd = new CanonicalSymbol("BTC.USD", AssetClass.Crypto, currency: "USD");
+var recent = await provider.GetCandlesAsync(btcUsd, DateTimeOffset.UtcNow, count: 30);
+```
+
+#### Interactive Brokers
+
+```csharp
+using OpenQuant;
+using OpenQuant.Symbols;
+using OpenQuant.Providers.InteractiveBrokers;
+
+var connectionInfo = new IbConnectionInfo
+{
+    Host = "127.0.0.1",
+    Port = 7497,          // TWS live: 7496, TWS paper: 7497, IB Gateway live: 4001, IB Gateway paper: 4002
+    ClientId = 1,
+};
+
+using var client = new InteractiveBrokersClient();
+var provider = new TwsHistoricalDataProvider(client, connectionInfo);
+
+// US stock
+var aapl = new CanonicalSymbol("AAPL");
+var candles = await provider.GetHistoricalCandlesAsync(
+    aapl,
+    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+    to: DateTimeOffset.UtcNow);
+
+// International equity (curated MIC table)
+var nestle = new CanonicalSymbol("NESN", AssetClass.Stock, "CHF", "XSWX");
+var latest = await provider.GetLatestCandleAsync(nestle);
+
+// Option (IB only — Yahoo Finance does not support option history)
+var option = new CanonicalSymbol(
+    root: "AAPL",
+    assetClass: AssetClass.Option,
+    currency: "USD",
+    expiration: new DateOnly(2026, 6, 20),
+    strike: 200m,
+    right: OptionRight.Call);
+var optionCandles = await provider.GetHistoricalCandlesAsync(option,
+    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+    to: DateTimeOffset.UtcNow);
+```
+
+### Mapping rules summary
+
+| Category | Canonical format | Yahoo Finance ticker | IB `Contract` |
+|---|---|---|---|
+| US stocks | `Root` (e.g. `AAPL`, `BRK.B`) | `BRK-B` (dot → dash) | `BRK B` / `STK` / `USD` / `SMART` |
+| International equities | `Root` + `ExchangeMic` | `root.suffix` (curated table) | `root` / `STK` / mapped exchange & currency |
+| Indices | `Root` (e.g. `SPX`, `NDX`) | `^GSPC`, `^NDX`, etc. | `SPX` / `IND` / `CBOE` / `USD` |
+| FX | `BASE.QUOTE` | `BASEQUOTE=X` | `BASE.QUOTE` / `CASH` / `IDEALPRO` |
+| Crypto | `BASE.QUOTE` | `BASE-QUOTE` | `BASE` / `CRYPTO` / `PAXOS` / `QUOTE` |
+| Options | `Root` + derivative fields | **Unsupported** — throws `SymbolTranslationException` | `OPT` / `SMART` / `USD` + fields |
+| Futures | `Root` + `Expiration` | `ES=F`, `CL=F`, etc. (curated) | `FUT` / exchange + `LastTradeDate` |
+
+Full mapping tables and design rationale are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+### Important notes
+
+- **Existing `string` overloads are unchanged.** Calls to `GetHistoricalCandlesAsync("AAPL", ...)` still use the provider-native format (`BRK-B` on Yahoo, `BRK B` on IB). The canonical API is additive.
+- **Yahoo Finance option history is unsupported.** Calling `GetHistoricalCandlesAsync` with an `Option` `CanonicalSymbol` on `YahooFinanceProvider` throws `SymbolTranslationException`. Yahoo's chart API does not provide option-chain data.
+- **Custom mappings.** Inject an `ISymbolTranslator` into either provider constructor to override the default translation rules for your needs.
+- **IB crypto availability.** Historical crypto candles on IB depend on your account's data feed and permissions; translation is valid but live results may be empty.
+
 ## Project Structure
 
 ```

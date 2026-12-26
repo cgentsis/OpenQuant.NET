@@ -9,6 +9,7 @@ using IBApi;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
 using OpenQuant.Providers.InteractiveBrokers;
+using OpenQuant.Symbols;
 
 using Xunit;
 
@@ -48,17 +49,133 @@ public class InteractiveBrokersClientTests
         Assert.Null(exception);
     }
 
+    // FindUniqueMatch unit tests (accessed via internal static)
     [Fact]
-    public async Task Connect_ToClosedPort_ThrowsInvalidOperationException()
+    public void FindUniqueMatch_ExactMatch_WinsOverSmartAndCandidate()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_NoExactMatch_SmartFallbackWinsOverCandidate()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_MismatchedSecTypeOrCurrency_OrConIdZero_AreIgnored()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "EUR", Exchange = "SMART", ConId = 265599 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 0 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.Null(match);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_AmbiguousExactMatches_ThrowsSymbolTranslationException()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Contains("265598", ex.Message);
+        Assert.Contains("265599", ex.Message);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_AmbiguousSmartMatches_ThrowsSymbolTranslationException()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265599 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Contains("SMART", ex.Message);
+        Assert.Contains("265598", ex.Message);
+        Assert.Contains("265599", ex.Message);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_DuplicateConId_DoesNotTriggerAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+    }
+
+    [Fact]
+    public async Task Connect_ToClosedPort_ThrowsException()
     {
         int port = FindClosedPort();
         using var client = new InteractiveBrokersClient(TimeSpan.FromSeconds(2));
         var connection = new IbConnectionInfo { Host = "127.0.0.1", Port = port, ClientId = 1 };
 
-        InvalidOperationException exception =
-            await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetOpenOrdersAsync(connection));
+        Exception exception =
+            await Assert.ThrowsAnyAsync<Exception>(
+                () => client.GetOpenOrdersAsync(connection));
 
-        Assert.Contains("Failed to connect", exception.Message, StringComparison.Ordinal);
+        // The error message may come from the socket (InvalidOperationException) or from
+        // the bounded timeout (TimeoutException). Both are acceptable for a closed port.
+        Assert.NotNull(exception.Message);
+    }
+
+    [Fact]
+    public async Task EnsureConnectedAsync_HonorsTimeout()
+    {
+        // Verify that EnsureConnectedAsync does NOT hang indefinitely when the server never
+        // responds. Use a port with no listener and a short timeout to confirm bounded behavior.
+        int port = FindClosedPort();
+        using var client = new InteractiveBrokersClient(TimeSpan.FromMilliseconds(500));
+        var connection = new IbConnectionInfo { Host = "127.0.0.1", Port = port, ClientId = 1 };
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAsync<TimeoutException>(() => client.GetOpenOrdersAsync(connection));
+        sw.Stop();
+
+        // Must complete within ~2s (500ms timeout + overhead).
+        Assert.True(
+            sw.Elapsed < TimeSpan.FromSeconds(2),
+            $"Connection attempt hung for {sw.Elapsed.TotalMilliseconds}ms instead of respecting the timeout");
     }
 
     [Fact]

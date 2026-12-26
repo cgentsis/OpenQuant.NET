@@ -91,6 +91,10 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
     private HistoricalDataState? _historicalData;
 
+    private readonly Dictionary<int, ContractDetailsState> _contractDetails = new();
+
+    private TaskCompletionSource<ContractDescription[]>? _symbolSamples;
+
     private TaskCompletionSource<bool> _apiReady = CreateApiReadySource();
 
     private string _accountCurrency = "USD";
@@ -306,6 +310,37 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
             state.Completion.TrySetResult(
                 new SummaryResult(new Dictionary<string, (string value, string currency)>(state.Data), state.AccountId));
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void contractDetails(int reqId, ContractDetails contractDetails)
+    {
+        lock (_lock)
+        {
+            if (!_contractDetails.TryGetValue(reqId, out ContractDetailsState? state))
+            {
+                Console.Error.WriteLine($"[IB] contractDetails for unknown reqId {reqId}.");
+                return;
+            }
+
+            state.Details.Add(contractDetails);
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void contractDetailsEnd(int reqId)
+    {
+        lock (_lock)
+        {
+            if (!_contractDetails.Remove(reqId, out ContractDetailsState? state))
+            {
+                // The client may have abandoned the request (e.g., timeout). No pending state
+                // to complete — this is expected noise in that case.
+                return;
+            }
+
+            state.Completion.TrySetResult(state.Details.AsReadOnly());
         }
     }
 
@@ -642,6 +677,23 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 ApplyBufferedCommissionsLocked(lotsState);
                 lotsState.Completion.TrySetResult(lotsState.ExecutionFills.AsReadOnly());
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void symbolSamples(int reqId, ContractDescription[] contractDescriptions)
+    {
+        lock (_lock)
+        {
+            var completion = Interlocked.Exchange(ref _symbolSamples, null);
+
+            if (completion is null)
+            {
+                Console.Error.WriteLine($"[IB] symbolSamples for reqId {reqId} with no pending request.");
+                return;
+            }
+
+            completion.TrySetResult(contractDescriptions);
         }
     }
 
@@ -1212,6 +1264,26 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             _marketData[reqId] = state;
             StartSnapshotMarketDataTimeout(state);
             return state.Completion.Task;
+    }
+
+    /// <summary>
+    /// Registers a pending symbol samples request.
+    /// </summary>
+    /// <returns>A task completed by <c>symbolSamples</c> or faulted by an error callback.</returns>
+    internal Task<ContractDescription[]> RequestSymbolSamplesAsync()
+    {
+        lock (_lock)
+        {
+            var completion = Interlocked.CompareExchange(ref _symbolSamples, null, null);
+
+            if (completion is not null)
+            {
+                completion.TrySetException(new InvalidOperationException("A symbol samples request is already pending."));
+            }
+
+            var source = new TaskCompletionSource<ContractDescription[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _symbolSamples, source);
+            return source.Task;
         }
     }
 
@@ -1227,6 +1299,21 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             {
                 CancelSnapshotMarketDataTimeout(state);
                 state.Completion.TrySetCanceled();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes the pending symbol samples request and cancels its task.
+    /// </summary>
+    internal void AbandonSymbolSamplesRequest()
+    {
+        lock (_lock)
+        {
+            var completion = Interlocked.Exchange(ref _symbolSamples, null);
+            if (completion is not null)
+            {
+                completion.TrySetCanceled();
             }
         }
     }
@@ -1590,6 +1677,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         }
 
         _marketData.Clear();
+
+        var symbolSamples = Interlocked.Exchange(ref _symbolSamples, null);
+        symbolSamples?.TrySetException(exception);
     }
 
     /// <summary>

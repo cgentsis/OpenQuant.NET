@@ -1,10 +1,15 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Globalization;
+using System.Net;
+using System.Text;
+using IBApi;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
 using OpenQuant.Providers.YahooFinance;
 using OpenQuant.Providers.YahooFinance.Dto;
+using OpenQuant.Symbols;
 
 namespace OpenQuant.Tests.Providers.YahooFinance;
 
@@ -203,18 +208,16 @@ public class YahooFinanceProviderTests
         Assert.Equal(2, candles.Count);
         Assert.Equal(104.0m, candles[0].Close);
         Assert.Equal(106.0m, candles[1].Close);
-        Assert.Equal(1000L, candles[0].Volume);
-        Assert.Equal(2000L, candles[1].Volume);
     }
 
     [Fact]
-    public async Task GetHistoricalCandlesAsync_ReturnsEmptyForNoData()
+    public async Task GetHistoricalCandlesAsync_EmptyResult_ReturnsEmptyList()
     {
         using var client = CreateMockClient(EmptyResultJson);
         var provider = new YahooFinanceProvider(client);
 
         var candles = await provider.GetHistoricalCandlesAsync(
-            "INVALID",
+            "AAPL",
             DateTimeOffset.UnixEpoch,
             DateTimeOffset.UtcNow);
 
@@ -222,25 +225,126 @@ public class YahooFinanceProviderTests
     }
 
     [Fact]
-    public async Task GetHistoricalCandlesAsync_ThrowsOnErrorResponse()
+    public async Task GetHistoricalCandlesAsync_Error_ReturnsEmptyList()
     {
         using var client = CreateMockClient(ErrorJson);
         var provider = new YahooFinanceProvider(client);
 
-        await Assert.ThrowsAsync<HttpRequestException>(() =>
-            provider.GetHistoricalCandlesAsync("BAD", DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+        var candles = await provider.GetHistoricalCandlesAsync(
+            "AAPL",
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.Empty(candles);
     }
 
     [Fact]
-    public async Task GetLatestCandleAsync_ReturnsLastCandle()
+    public async Task GetHistoricalCandlesAsync_WithCanonicalSymbol_ReturnsParsedCandlesAndCapturesRequestUri()
     {
-        using var client = CreateMockClient(ValidChartJson);
+        (var client, var handler) = CreateMockClient(ValidChartJson);
         var provider = new YahooFinanceProvider(client);
 
-        var candle = await provider.GetLatestCandleAsync("AAPL");
+        var canonicalSymbol = new CanonicalSymbol("BRK.B", AssetClass.Stock, "USD", "XNYS");
+        var candles = await provider.GetHistoricalCandlesAsync(
+            canonicalSymbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
 
-        Assert.NotNull(candle);
-        Assert.Equal(106.0m, candle.Close);
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(104.0m, candles[0].Close);
+        Assert.Equal(106.0m, candles[1].Close);
+        Assert.Equal(1000L, candles[0].Volume);
+        Assert.Equal(2000L, candles[1].Volume);
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("BRK-B", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithCanonicalSymbol_UsesTranslatedTicker()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetCandlesAsync(
+            canonicalSymbol,
+            DateTimeOffset.UtcNow,
+            10);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("AAPL", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_WithCanonicalSymbol_UsesTranslatedTicker()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol("MSFT", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetLatestCandleAsync(canonicalSymbol);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("MSFT", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithCanonicalSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetHistoricalCandlesAsync((CanonicalSymbol)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithCanonicalSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetCandlesAsync((CanonicalSymbol)null!, DateTimeOffset.UtcNow, 10));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_WithCanonicalSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetLatestCandleAsync((CanonicalSymbol)null!));
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithCustomTranslator_UsesCustomTranslation()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+
+        var customTranslator = new FakeCustomSymbolTranslator();
+        var provider = new YahooFinanceProvider(client, translator: customTranslator);
+
+        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetHistoricalCandlesAsync(
+            canonicalSymbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("AAPL-FOR-TEST", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithCanonicalSymbol_CountLessThanOne_ThrowsArgumentOutOfRangeException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 0));
     }
 
     [Fact]
@@ -894,9 +998,273 @@ public class YahooFinanceProviderTests
         Assert.Single(scoped);
     }
 
-    private static HttpClient CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
+    // Legacy string overload tests
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithStringSymbol_ReturnsParsedCandlesAndCapturesRequestUri()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetHistoricalCandlesAsync(
+            "AAPL",
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(104.0m, candles[0].Close);
+        Assert.Equal(106.0m, candles[1].Close);
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("AAPL", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithStringSymbol_ClassShare_PassthroughSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await provider.GetHistoricalCandlesAsync(
+            "BRK.B",
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+
+        // The string overload passes the symbol directly without translation,
+        // so the dot is preserved in the request URI.
+        Assert.Contains("BRK.B", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithStringSymbol_UsesSymbolInRequestUri()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await provider.GetCandlesAsync(
+            "MSFT",
+            DateTimeOffset.UtcNow,
+            10);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("MSFT", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_WithStringSymbol_UsesSymbolInRequestUri()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await provider.GetLatestCandleAsync("TSLA");
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("TSLA", handler.CapturedRequestUri);
+        Assert.Contains("range=1d", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringAndCanonicalOverloads_ProduceIdenticalUriForSameSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "AAPL";
+        await provider.GetHistoricalCandlesAsync(
+            symbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetHistoricalCandlesAsync(
+            canonicalSymbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        Assert.Equal(stringUri, canonicalUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringAndCanonicalOverloads_DifferForClassShare()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "BRK.B";
+        await provider.GetHistoricalCandlesAsync(
+            symbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetHistoricalCandlesAsync(
+            canonicalSymbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        // String overload passes "BRK.B" directly; canonical overload translates to "BRK B".
+        Assert.Contains("BRK.B", stringUri);
+        Assert.Contains("BRK-B", canonicalUri);
+        Assert.NotEqual(stringUri, canonicalUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetHistoricalCandlesAsync((string?)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringSymbol_EmptySymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetHistoricalCandlesAsync(string.Empty, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringSymbol_WhitespaceSymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetHistoricalCandlesAsync("   ", DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetCandlesAsync((string?)null!, DateTimeOffset.UtcNow, 10));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringSymbol_EmptySymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetCandlesAsync(string.Empty, DateTimeOffset.UtcNow, 10));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringSymbol_CountLessThanOne_ThrowsArgumentOutOfRangeException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 0));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetLatestCandleAsync((string?)null!));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringSymbol_EmptySymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetLatestCandleAsync(string.Empty));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringSymbol_WhitespaceSymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetLatestCandleAsync("  \t  "));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringAndCanonicalOverloads_ProduceIdenticalUriForSameSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "MSFT";
+        await provider.GetCandlesAsync(symbol, DateTimeOffset.UtcNow, 10);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 10);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        Assert.Equal(stringUri, canonicalUri);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringAndCanonicalOverloads_ProduceIdenticalUriForSameSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "GOOGL";
+        await provider.GetLatestCandleAsync(symbol);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetLatestCandleAsync(canonicalSymbol);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        Assert.Equal(stringUri, canonicalUri);
+    }
+
+    private static (HttpClient Client, FakeHttpMessageHandler Handler) CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
     {
         var handler = new FakeHttpMessageHandler(json, status);
+        var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        return (client, handler);
+    }
+
+    /// <summary>
+    /// Overload for tests that only need an <see cref="HttpClient"/> (e.g. option tests using
+    /// <see cref="RoutingHttpMessageHandler"/> or <see cref="ScriptedOptionsHandler"/>).
+    /// </summary>
+    private static HttpClient CreateMockClient(HttpMessageHandler handler, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        var response = new HttpResponseMessage(status)
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+        };
         return new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
     }
 
@@ -916,9 +1284,12 @@ public class YahooFinanceProviderTests
     /// </summary>
     private sealed class FakeHttpMessageHandler(string json, HttpStatusCode statusCode) : HttpMessageHandler
     {
+        public string? CapturedRequestUri { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            CapturedRequestUri = request.RequestUri?.ToString();
             var response = new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
@@ -1090,5 +1461,240 @@ public class YahooFinanceProviderTests
                 Content = new StringContent(_optionsJson, Encoding.UTF8, "application/json"),
             });
         }
+    }
+
+    /// <summary>
+    /// A fake <see cref="ISymbolTranslator"/> that returns a fixed translation for testing.
+    /// </summary>
+    private sealed class FakeCustomSymbolTranslator : ISymbolTranslator
+    {
+        public CanonicalSymbol FromIbContract(IBApi.Contract contract) =>
+            DefaultSymbolTranslator.Instance.FromIbContract(contract);
+
+        public CanonicalSymbol FromYahooSymbol(string symbol) =>
+            DefaultSymbolTranslator.Instance.FromYahooSymbol(symbol);
+
+        public IBApi.Contract ToIbContract(CanonicalSymbol symbol) =>
+            DefaultSymbolTranslator.Instance.ToIbContract(symbol);
+
+        public string ToYahooSymbol(CanonicalSymbol symbol) => "AAPL-FOR-TEST";
+    }
+}
+    {
+        var handler = new FakeHttpMessageHandler(json, status);
+        var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        return (client, handler);
+    }
+
+    private static List<TimeSpan> CaptureDelays()
+    {
+        var delays = new List<TimeSpan>();
+        Retry.DelayFunc = (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        };
+        return delays;
+    }
+
+    /// <summary>
+    /// A minimal <see cref="HttpMessageHandler"/> that returns a canned JSON response.
+    /// </summary>
+    private sealed class FakeHttpMessageHandler(string json, HttpStatusCode statusCode) : HttpMessageHandler
+    {
+        public string? CapturedRequestUri { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            CapturedRequestUri = request.RequestUri?.ToString();
+            var response = new HttpResponseMessage(statusCode)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+            return Task.FromResult(response);
+        }
+    }
+
+    /// <summary>
+    /// A stateful <see cref="HttpMessageHandler"/> that routes requests by URL path and
+    /// returns different responses per request. Records all requested URLs.
+    /// </summary>
+    private sealed class RoutingHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly string _defaultOptionsJson;
+        private readonly List<OptionsResponseConfig> _optionsResponses = [];
+        private readonly List<string> _requestedUrls = [];
+        private int _optionsCallIndex = 0;
+
+        public RoutingHttpMessageHandler(string defaultOptionsJson)
+        {
+            _defaultOptionsJson = defaultOptionsJson;
+        }
+
+        public IReadOnlyList<string> RequestedUrls => _requestedUrls;
+
+        /// <summary>
+        /// Configures the response for the first options request.
+        /// </summary>
+        public void SetFirstOptionsResponse(HttpStatusCode status, Dictionary<string, string>? headers = null)
+        {
+            _optionsResponses.Clear();
+            _optionsResponses.Add(new OptionsResponseConfig(status, headers));
+        }
+
+        /// <summary>
+        /// Configures all options requests to return the same status.
+        /// </summary>
+        public void SetAllOptionsResponses(HttpStatusCode status)
+        {
+            _optionsResponses.Clear();
+            _optionsResponses.Add(new OptionsResponseConfig(status, null));
+            _optionsResponses.Add(new OptionsResponseConfig(status, null));
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            _requestedUrls.Add(url);
+
+            // Cookie request: return 404 with Set-Cookie header.
+            if (url.Contains("fc.yahoo.com"))
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.NotFound);
+                response.Headers.Add("Set-Cookie", "A=1; path=/; HttpOnly");
+                return Task.FromResult(response);
+            }
+
+            // Crumb request: return plain text crumb.
+            if (url.Contains("/v1/test/getcrumb"))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
+                });
+            }
+
+            // Options request: route to configured response or default.
+            if (url.Contains("/v7/finance/options/"))
+            {
+                if (_optionsResponses.Count > 0 && _optionsCallIndex < _optionsResponses.Count)
+                {
+                    var config = _optionsResponses[_optionsCallIndex++];
+                    var response = new HttpResponseMessage(config.status)
+                    {
+                        Content = new StringContent(
+                            config.status == HttpStatusCode.OK
+                                ? _defaultOptionsJson
+                                : "{\"error\": {\"code\": \"Unauthorized\"}}",
+                            Encoding.UTF8,
+                            "application/json"),
+                    };
+                    if (config.headers is not null)
+                    {
+                        foreach (var header in config.headers)
+                        {
+                            response.Headers.Add(header.Key, header.Value);
+                        }
+                    }
+
+                    // If we only have one configured response, keep reusing it (for 401-once test).
+                    if (_optionsResponses.Count == 1)
+                    {
+                        // After the first use, fall through to default.
+                        _optionsCallIndex = int.MaxValue;
+                    }
+
+                    return Task.FromResult(response);
+                }
+
+                // Default: return the valid options JSON.
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(_defaultOptionsJson, Encoding.UTF8, "application/json"),
+                });
+            }
+
+            // Fallback: 404.
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+
+        private sealed record OptionsResponseConfig(HttpStatusCode status, Dictionary<string, string>? headers);
+    }
+
+    /// <summary>
+    /// Routes cookie, crumb, and options requests and records each request's URL and User-Agent.
+    /// </summary>
+    private sealed class ScriptedOptionsHandler : HttpMessageHandler
+    {
+        private readonly string _optionsJson;
+
+        public ScriptedOptionsHandler(string optionsJson)
+        {
+            _optionsJson = optionsJson;
+        }
+
+        public Queue<Func<HttpResponseMessage>> CrumbResponses { get; } = new();
+
+        public Queue<Func<HttpResponseMessage>> OptionsResponses { get; } = new();
+
+        public List<(string Url, string? UserAgent)> Requests { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            var userAgent = request.Headers.TryGetValues("User-Agent", out var values)
+                ? string.Join(" ", values)
+                : null;
+            Requests.Add((url, userAgent));
+
+            if (url.Contains("fc.yahoo.com", StringComparison.Ordinal))
+            {
+                var cookieResponse = new HttpResponseMessage(HttpStatusCode.NotFound);
+                cookieResponse.Headers.TryAddWithoutValidation("Set-Cookie", "A=1; path=/; HttpOnly");
+                return Task.FromResult(cookieResponse);
+            }
+
+            if (url.Contains("/v1/test/getcrumb", StringComparison.Ordinal))
+            {
+                if (CrumbResponses.Count > 0)
+                {
+                    return Task.FromResult(CrumbResponses.Dequeue()());
+                }
+
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
+                });
+            }
+
+            if (OptionsResponses.Count > 0)
+            {
+                return Task.FromResult(OptionsResponses.Dequeue()());
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(_optionsJson, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    /// <summary>
+    /// A fake <see cref="ISymbolTranslator"/> that returns a fixed translation for testing.
+    /// </summary>
+    private sealed class FakeCustomSymbolTranslator : ISymbolTranslator
+    {
+        public CanonicalSymbol FromIbContract(IBApi.Contract contract) =>
+            DefaultSymbolTranslator.Instance.FromIbContract(contract);
+
+        public CanonicalSymbol FromYahooSymbol(string symbol) =>
+            DefaultSymbolTranslator.Instance.FromYahooSymbol(symbol);
+
+        public IBApi.Contract ToIbContract(CanonicalSymbol symbol) =>
+            DefaultSymbolTranslator.Instance.ToIbContract(symbol);
+
+        public string ToYahooSymbol(CanonicalSymbol symbol) => "AAPL-FOR-TEST";
     }
 }

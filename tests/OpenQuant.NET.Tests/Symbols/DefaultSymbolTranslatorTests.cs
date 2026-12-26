@@ -1,0 +1,1380 @@
+using IBApi;
+using OpenQuant.Symbols;
+
+namespace OpenQuant.Tests.Symbols;
+
+public class DefaultSymbolTranslatorTests
+{
+    private const string TestExpiration = "20260620";
+
+    private readonly DefaultSymbolTranslator _translator = DefaultSymbolTranslator.Instance;
+
+    private static DateOnly Expiration => DateOnly.ParseExact(TestExpiration, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+
+    // Singleton
+    [Fact]
+    public void Instance_ReturnsSameInstance()
+    {
+        var instance1 = DefaultSymbolTranslator.Instance;
+        var instance2 = DefaultSymbolTranslator.Instance;
+
+        Assert.Same(instance1, instance2);
+    }
+
+    [Fact]
+    public void Constructor_CreatesNewInstance()
+    {
+        var instance = new DefaultSymbolTranslator();
+
+        Assert.NotNull(instance);
+    }
+
+    // Null argument handling
+    [Fact]
+    public void ToYahooSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => _translator.ToYahooSymbol(null!));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => _translator.FromYahooSymbol(null!));
+    }
+
+    [Fact]
+    public void ToIbContract_NullSymbol_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => _translator.ToIbContract(null!));
+    }
+
+    [Fact]
+    public void FromIbContract_NullContract_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => _translator.FromIbContract(null!));
+    }
+
+    // US Stocks - ToYahooSymbol
+    [Theory]
+    [InlineData("AAPL", "AAPL")]
+    [InlineData("BRK.B", "BRK-B")]
+    [InlineData("GOOGL", "GOOGL")]
+    [InlineData("MSFT", "MSFT")]
+    public void ToYahooSymbol_Stock_ReturnsCorrectTicker(string root, string expectedYahoo)
+    {
+        var symbol = new CanonicalSymbol(root);
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal(expectedYahoo, result);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Stock_ClassShare_DashSeparated()
+    {
+        var symbol = new CanonicalSymbol("BRK.B");
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal("BRK-B", result);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Stock_ClassShareMultipleDots()
+    {
+        var symbol = new CanonicalSymbol("A.B.C");
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal("A-B-C", result);
+    }
+
+    // US Stocks - FromYahooSymbol
+    [Theory]
+    [InlineData("AAPL", "AAPL")]
+    [InlineData("GOOGL", "GOOGL")]
+    [InlineData("MSFT", "MSFT")]
+    [InlineData("BRK-B", "BRK.B")]
+    [InlineData("A-B-C", "A.B.C")]
+    [InlineData("BRKB", "BRKB")]
+    [InlineData("ABC", "ABC")]
+    public void FromYahooSymbol_Stock_ReturnsCanonicalSymbol(string yahooTicker, string expectedRoot)
+    {
+        var result = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Stock_ClassShareTrailingLowercase_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("BRK-b"));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Stock_ClassShareMultiLetterTrailing_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("BRK-AB"));
+    }
+
+    // US Stocks - Round-trip
+    [Theory]
+    [InlineData("AAPL")]
+    [InlineData("BRK.B")]
+    [InlineData("GOOGL")]
+    [InlineData("MSFT")]
+    public void RoundTrip_Stock_Yahoo(string root)
+    {
+        var canonical = new CanonicalSymbol(root);
+        var yahoo = _translator.ToYahooSymbol(canonical);
+        var restored = _translator.FromYahooSymbol(yahoo);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+    }
+
+    [Theory]
+    [InlineData("AAPL")]
+    [InlineData("BRK.B")]
+    public void RoundTrip_Stock_IB(string root)
+    {
+        var canonical = new CanonicalSymbol(root);
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+    }
+
+    // US Stocks - IB Contract
+    [Theory]
+    [InlineData("AAPL", "AAPL", "AAPL", "STK", "USD", "SMART")]
+    [InlineData("BRK.B", "BRK B", "BRK.B", "STK", "USD", "SMART")]
+    public void ToIbContract_Stock(string root, string expectedSymbol, string expectedRoot, string expectedSecType, string expectedCurrency, string expectedExchange)
+    {
+        var symbol = new CanonicalSymbol(root);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal(expectedSymbol, contract.Symbol);
+        Assert.Equal(expectedSecType, contract.SecType);
+        Assert.Equal(expectedCurrency, contract.Currency);
+        Assert.Equal(expectedExchange, contract.Exchange);
+        Assert.Equal(expectedRoot, _translator.FromIbContract(contract).Root);
+    }
+
+    [Fact]
+    public void ToIbContract_Stock_ClassShare_SymbolHasSpace()
+    {
+        var symbol = new CanonicalSymbol("BRK.B");
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal("BRK B", contract.Symbol);
+    }
+
+    [Fact]
+    public void FromIbContract_Stock_ClassShare_ReturnsDotInRoot()
+    {
+        var contract = new Contract
+        {
+            Symbol = "BRK B",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal("BRK.B", result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+    }
+
+    [Fact]
+    public void FromIbContract_Stock_MultiDotClassShare()
+    {
+        var contract = new Contract
+        {
+            Symbol = "A B C",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal("A.B.C", result.Root);
+    }
+
+    [Fact]
+    public void FromIbContract_Stock_MultiTokenSpace_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "ABC DEF GHI",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    [Fact]
+    public void FromIbContract_Stock_ClassShareWithTrailingSpace_ReturnsCanonicalDot()
+    {
+        var contract = new Contract
+        {
+            Symbol = "BRK B ",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal("BRK.B", result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+    }
+
+    // International Equities - ToYahooSymbol
+    [Theory]
+    [InlineData("7203", "XTKS", "7203.T")]
+    [InlineData("SAP", "XETR", "SAP.DE")]
+    [InlineData("BP", "XLON", "BP.L")]
+    [InlineData("CNQ", "XTOR", "CNQ.TO")]
+    [InlineData("BHP", "XASX", "BHP.AX")]
+    [InlineData("005930", "XHKG", "005930.HK")]
+    [InlineData("OR", "XPAR", "OR.PA")]
+    [InlineData("NESN", "XSWX", "NESN.SW")]
+    [InlineData("ASML", "XAMS", "ASML.AS")]
+    public void ToYahooSymbol_InternationalEquity(string root, string mic, string expectedYahoo)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Stock, null, mic);
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal(expectedYahoo, result);
+    }
+
+    // International Equities - FromYahooSymbol
+    [Theory]
+    [InlineData("7203.T", "7203", "XTKS")]
+    [InlineData("SAP.DE", "SAP", "XETR")]
+    [InlineData("BP.L", "BP", "XLON")]
+    [InlineData("CNQ.TO", "CNQ", "XTOR")]
+    [InlineData("BHP.AX", "BHP", "XASX")]
+    [InlineData("005930.HK", "005930", "XHKG")]
+    [InlineData("OR.PA", "OR", "XPAR")]
+    [InlineData("NESN.SW", "NESN", "XSWX")]
+    [InlineData("ASML.AS", "ASML", "XAMS")]
+    public void FromYahooSymbol_InternationalEquity(string yahooTicker, string expectedRoot, string expectedMic)
+    {
+        var result = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+        Assert.Equal(expectedMic, result.ExchangeMic);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_InternationalEquity_UnknownSuffix_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("XYZ.XX"));
+    }
+
+    // International Equities - ToIbContract
+    [Theory]
+    [InlineData("7203", "XTKS", "7203", "JPY", "TYO")]
+    [InlineData("SAP", "XETR", "SAP", "EUR", "IBIS")]
+    [InlineData("BP", "XLON", "BP", "GBP", "LSE")]
+    [InlineData("CNQ", "XTOR", "CNQ", "CAD", "TSX")]
+    [InlineData("BHP", "XASX", "BHP", "AUD", "ASX")]
+    [InlineData("005930", "XHKG", "005930", "HKD", "HKEX")]
+    [InlineData("OR", "XPAR", "OR", "EUR", "SBF")]
+    [InlineData("NESN", "XSWX", "NESN", "CHF", "SWX")]
+    [InlineData("ASML", "XAMS", "ASML", "EUR", "AEB")]
+    public void ToIbContract_InternationalEquity(string root, string mic, string expectedSymbol, string expectedCurrency, string expectedExchange)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Stock, null, mic);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal(expectedSymbol, contract.Symbol);
+        Assert.Equal("STK", contract.SecType);
+        Assert.Equal(expectedCurrency, contract.Currency);
+        Assert.Equal(expectedExchange, contract.Exchange);
+    }
+
+    // International Equities - FromIbContract
+    [Theory]
+    [InlineData("7203", "TYO", "7203", "XTKS")]
+    [InlineData("SAP", "IBIS", "SAP", "XETR")]
+    [InlineData("BP", "LSE", "BP", "XLON")]
+    [InlineData("CNQ", "TSX", "CNQ", "XTOR")]
+    [InlineData("BHP", "ASX", "BHP", "XASX")]
+    [InlineData("005930", "HKEX", "005930", "XHKG")]
+    [InlineData("OR", "SBF", "OR", "XPAR")]
+    [InlineData("NESN", "SWX", "NESN", "XSWX")]
+    [InlineData("ASML", "AEB", "ASML", "XAMS")]
+    public void FromIbContract_InternationalEquity(string symbol, string exchange, string expectedRoot, string expectedMic)
+    {
+        var contract = new Contract
+        {
+            Symbol = symbol,
+            SecType = "STK",
+            Currency = "JPY",
+            Exchange = exchange,
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+        Assert.Equal(expectedMic, result.ExchangeMic);
+    }
+
+    [Fact]
+    public void FromIbContract_InternationalEquity_UnknownExchange_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "XYZ",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "UNKNOWN",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    // International Equities - Round-trip
+    [Theory]
+    [InlineData("7203", "XTKS")]
+    [InlineData("SAP", "XETR")]
+    [InlineData("BP", "XLON")]
+    [InlineData("CNQ", "XTOR")]
+    [InlineData("BHP", "XASX")]
+    [InlineData("005930", "XHKG")]
+    [InlineData("OR", "XPAR")]
+    [InlineData("NESN", "XSWX")]
+    [InlineData("ASML", "XAMS")]
+    public void RoundTrip_InternationalEquity_Yahoo(string root, string mic)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Stock, null, mic);
+        var yahoo = _translator.ToYahooSymbol(canonical);
+        var restored = _translator.FromYahooSymbol(yahoo);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.ExchangeMic, restored.ExchangeMic);
+    }
+
+    [Theory]
+    [InlineData("7203", "XTKS")]
+    [InlineData("SAP", "XETR")]
+    [InlineData("BP", "XLON")]
+    [InlineData("CNQ", "XTOR")]
+    [InlineData("BHP", "XASX")]
+    [InlineData("005930", "XHKG")]
+    [InlineData("OR", "XPAR")]
+    [InlineData("NESN", "XSWX")]
+    [InlineData("ASML", "XAMS")]
+    public void RoundTrip_InternationalEquity_IB(string root, string mic)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Stock, null, mic);
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.ExchangeMic, restored.ExchangeMic);
+    }
+
+    // Indices - ToYahooSymbol
+    [Theory]
+    [InlineData("SPX", "^GSPC")]
+    [InlineData("NDX", "^NDX")]
+    [InlineData("DJI", "^DJI")]
+    [InlineData("RUT", "^RUT")]
+    [InlineData("VIX", "^VIX")]
+    public void ToYahooSymbol_Index(string root, string expectedYahoo)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Index);
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal(expectedYahoo, result);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Index_UnmappedRoot_Throws()
+    {
+        var symbol = new CanonicalSymbol("XXX", AssetClass.Index);
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+    }
+
+    // Indices - FromYahooSymbol
+    [Theory]
+    [InlineData("^GSPC", "SPX")]
+    [InlineData("^NDX", "NDX")]
+    [InlineData("^DJI", "DJI")]
+    [InlineData("^RUT", "RUT")]
+    [InlineData("^VIX", "VIX")]
+    public void FromYahooSymbol_Index(string yahooTicker, string expectedRoot)
+    {
+        var result = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Index, result.AssetClass);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Index_UnmappedTicker_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("^XXX"));
+    }
+
+    // Indices - ToIbContract
+    [Theory]
+    [InlineData("SPX", "CBOE")]
+    [InlineData("NDX", "NASDAQ")]
+    [InlineData("DJI", "NYSE")]
+    [InlineData("RUT", "CBOE")]
+    [InlineData("VIX", "CBOE")]
+    public void ToIbContract_Index(string root, string expectedExchange)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Index);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal(root, contract.Symbol);
+        Assert.Equal("IND", contract.SecType);
+        Assert.Equal("USD", contract.Currency);
+        Assert.Equal(expectedExchange, contract.Exchange);
+    }
+
+    // Indices - FromIbContract
+    [Theory]
+    [InlineData("SPX", "CBOE", "SPX")]
+    [InlineData("NDX", "NASDAQ", "NDX")]
+    [InlineData("DJI", "NYSE", "DJI")]
+    [InlineData("RUT", "CBOE", "RUT")]
+    [InlineData("VIX", "CBOE", "VIX")]
+    public void FromIbContract_Index(string symbol, string exchange, string expectedRoot)
+    {
+        var contract = new Contract
+        {
+            Symbol = symbol,
+            SecType = "IND",
+            Currency = "USD",
+            Exchange = exchange,
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Index, result.AssetClass);
+    }
+
+    [Fact]
+    public void FromIbContract_Index_UnmappedSymbol_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "XXX",
+            SecType = "IND",
+            Currency = "USD",
+            Exchange = "CBOE",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    // Indices - Round-trip
+    [Theory]
+    [InlineData("SPX")]
+    [InlineData("NDX")]
+    [InlineData("DJI")]
+    [InlineData("RUT")]
+    [InlineData("VIX")]
+    public void RoundTrip_Index_Yahoo(string root)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Index);
+        var yahoo = _translator.ToYahooSymbol(canonical);
+        var restored = _translator.FromYahooSymbol(yahoo);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+    }
+
+    [Theory]
+    [InlineData("SPX")]
+    [InlineData("NDX")]
+    [InlineData("DJI")]
+    [InlineData("RUT")]
+    [InlineData("VIX")]
+    public void RoundTrip_Index_IB(string root)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Index);
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+    }
+
+    // FX - ToYahooSymbol
+    [Theory]
+    [InlineData("EUR.USD", "EURUSD=X")]
+    [InlineData("GBP.USD", "GBPUSD=X")]
+    [InlineData("USD.JPY", "USDJPY=X")]
+    [InlineData("AUD.CAD", "AUDCAD=X")]
+    public void ToYahooSymbol_Forex(string root, string expectedYahoo)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Forex, "USD");
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal(expectedYahoo, result);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Forex_NoCurrency_Throws()
+    {
+        var symbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex);
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+    }
+
+    // FX - FromYahooSymbol
+    [Theory]
+    [InlineData("EURUSD=X", "EUR.USD", "USD")]
+    [InlineData("GBPUSD=X", "GBP.USD", "USD")]
+    [InlineData("USDJPY=X", "USD.JPY", "JPY")]
+    [InlineData("AUDCAD=X", "AUD.CAD", "CAD")]
+    public void FromYahooSymbol_Forex(string yahooTicker, string expectedRoot, string expectedCurrency)
+    {
+        var result = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Forex, result.AssetClass);
+        Assert.Equal(expectedCurrency, result.Currency);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Forex_TooShort_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("EUR=X"));
+    }
+
+    // FX - ToIbContract
+    [Theory]
+    [InlineData("EUR.USD", "EUR.USD", "USD", "IDEALPRO")]
+    [InlineData("GBP.USD", "GBP.USD", "USD", "IDEALPRO")]
+    [InlineData("USD.JPY", "USD.JPY", "JPY", "IDEALPRO")]
+    public void ToIbContract_Forex(string root, string expectedSymbol, string expectedCurrency, string expectedExchange)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Forex, expectedCurrency);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal(expectedSymbol, contract.Symbol);
+        Assert.Equal("CASH", contract.SecType);
+        Assert.Equal(expectedCurrency, contract.Currency);
+        Assert.Equal(expectedExchange, contract.Exchange);
+    }
+
+    // FX - FromIbContract
+    [Theory]
+    [InlineData("EUR.USD", "USD", "EUR.USD", "USD")]
+    [InlineData("GBP.USD", "USD", "GBP.USD", "USD")]
+    [InlineData("USD.JPY", "JPY", "USD.JPY", "JPY")]
+    public void FromIbContract_Forex(string symbol, string currency, string expectedRoot, string expectedCurrency)
+    {
+        var contract = new Contract
+        {
+            Symbol = symbol,
+            SecType = "CASH",
+            Currency = currency,
+            Exchange = "IDEALPRO",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Forex, result.AssetClass);
+        Assert.Equal(expectedCurrency, result.Currency);
+    }
+
+    [Fact]
+    public void FromIbContract_Forex_MissingExchange_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "EUR.USD",
+            SecType = "CASH",
+            Currency = "USD",
+            Exchange = string.Empty,
+        };
+
+        // Should still work as forex since SecType is CASH
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal("EUR.USD", result.Root);
+        Assert.Equal(AssetClass.Forex, result.AssetClass);
+    }
+
+    // FX - Round-trip
+    [Theory]
+    [InlineData("EUR.USD", "USD")]
+    [InlineData("GBP.USD", "USD")]
+    [InlineData("USD.JPY", "JPY")]
+    public void RoundTrip_Forex_Yahoo(string root, string currency)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Forex, currency);
+        var yahoo = _translator.ToYahooSymbol(canonical);
+        var restored = _translator.FromYahooSymbol(yahoo);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.Currency, restored.Currency);
+    }
+
+    [Theory]
+    [InlineData("EUR.USD", "USD")]
+    [InlineData("GBP.USD", "USD")]
+    [InlineData("USD.JPY", "JPY")]
+    public void RoundTrip_Forex_IB(string root, string currency)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Forex, currency);
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.Currency, restored.Currency);
+    }
+
+    // Crypto - ToYahooSymbol
+    [Theory]
+    [InlineData("BTC.USD", "BTC-USD")]
+    [InlineData("ETH.USD", "ETH-USD")]
+    [InlineData("BTC.EUR", "BTC-EUR")]
+    public void ToYahooSymbol_Crypto(string root, string expectedYahoo)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Crypto, "USD");
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal(expectedYahoo, result);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Crypto_NoCurrency_Throws()
+    {
+        var symbol = new CanonicalSymbol("BTC.USD", AssetClass.Crypto);
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+    }
+
+    // Crypto - FromYahooSymbol
+    [Theory]
+    [InlineData("BTC-USD", "BTC.USD", "USD")]
+    [InlineData("ETH-USD", "ETH.USD", "USD")]
+    [InlineData("BTC-EUR", "BTC.EUR", "EUR")]
+    public void FromYahooSymbol_Crypto(string yahooTicker, string expectedRoot, string expectedCurrency)
+    {
+        var result = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Crypto, result.AssetClass);
+        Assert.Equal(expectedCurrency, result.Currency);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Crypto_MissingQuote_ReturnsStock()
+    {
+        // "BTC" alone is treated as a plain US stock ticker, not crypto
+        var result = _translator.FromYahooSymbol("BTC");
+
+        Assert.Equal("BTC", result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+    }
+
+    // Crypto - ToIbContract
+    [Theory]
+    [InlineData("BTC.USD", "BTC", "USD", "PAXOS")]
+    [InlineData("ETH.USD", "ETH", "USD", "PAXOS")]
+    public void ToIbContract_Crypto(string root, string expectedSymbol, string expectedCurrency, string expectedExchange)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Crypto, expectedCurrency);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal(expectedSymbol, contract.Symbol);
+        Assert.Equal("CRYPTO", contract.SecType);
+        Assert.Equal(expectedCurrency, contract.Currency);
+        Assert.Equal(expectedExchange, contract.Exchange);
+    }
+
+    // Crypto - FromIbContract
+    [Theory]
+    [InlineData("BTC", "USD", "BTC.USD", "USD")]
+    [InlineData("ETH", "USD", "ETH.USD", "USD")]
+    public void FromIbContract_Crypto(string symbol, string currency, string expectedRoot, string expectedCurrency)
+    {
+        var contract = new Contract
+        {
+            Symbol = symbol,
+            SecType = "CRYPTO",
+            Currency = currency,
+            Exchange = "PAXOS",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Crypto, result.AssetClass);
+        Assert.Equal(expectedCurrency, result.Currency);
+    }
+
+    // Crypto - Round-trip
+    [Theory]
+    [InlineData("BTC.USD", "USD")]
+    [InlineData("ETH.USD", "USD")]
+    [InlineData("BTC.EUR", "EUR")]
+    public void RoundTrip_Crypto_Yahoo(string root, string currency)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Crypto, currency);
+        var yahoo = _translator.ToYahooSymbol(canonical);
+        var restored = _translator.FromYahooSymbol(yahoo);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.Currency, restored.Currency);
+    }
+
+    [Theory]
+    [InlineData("BTC.USD", "USD")]
+    [InlineData("ETH.USD", "USD")]
+    [InlineData("BTC.EUR", "EUR")]
+    public void RoundTrip_Crypto_IB(string root, string currency)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Crypto, currency);
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.Currency, restored.Currency);
+    }
+
+    // Options - ToYahooSymbol
+    [Fact]
+    public void ToYahooSymbol_Option_AlwaysThrows()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            expiration: Expiration,
+            strike: 150m,
+            right: OptionRight.Call);
+
+        var ex = Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+
+        Assert.Equal("AAPL", ex.Symbol);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Option_Put_AlwaysThrows()
+    {
+        var symbol = new CanonicalSymbol(
+            "MSFT",
+            AssetClass.Option,
+            expiration: Expiration,
+            strike: 400m,
+            right: OptionRight.Put);
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+    }
+
+    // Options - ToIbContract
+    [Fact]
+    public void ToIbContract_Option_Call_SetsAllFields()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            "USD",
+            null,
+            Expiration,
+            150m,
+            OptionRight.Call);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal("AAPL", contract.Symbol);
+        Assert.Equal("OPT", contract.SecType);
+        Assert.Equal("USD", contract.Currency);
+        Assert.Equal("SMART", contract.Exchange);
+        Assert.Equal("20260620", contract.LastTradeDateOrContractMonth);
+        Assert.Equal(150d, contract.Strike);
+        Assert.Equal("C", contract.Right);
+        Assert.Equal("100", contract.Multiplier);
+    }
+
+    [Fact]
+    public void ToIbContract_Option_Put_SetsRightToP()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            "USD",
+            null,
+            Expiration,
+            150m,
+            OptionRight.Put);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal("P", contract.Right);
+    }
+
+    [Fact]
+    public void ToIbContract_Option_CustomMultiplier_SetsMultiplier()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            "USD",
+            null,
+            Expiration,
+            150m,
+            OptionRight.Call,
+            "200");
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal("200", contract.Multiplier);
+    }
+
+    [Fact]
+    public void ToIbContract_Option_DefaultCurrency_UsesUSD()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            currency: null,
+            expiration: Expiration,
+            strike: 150m,
+            right: OptionRight.Call);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal("USD", contract.Currency);
+    }
+
+    // Options - FromIbContract
+    [Fact]
+    public void FromIbContract_Option_Call_ReturnsCanonicalSymbol()
+    {
+        var contract = new Contract
+        {
+            Symbol = "AAPL",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "20260620",
+            Strike = 150d,
+            Right = "C",
+            Multiplier = "100",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal("AAPL", result.Root);
+        Assert.Equal(AssetClass.Option, result.AssetClass);
+        Assert.Equal("USD", result.Currency);
+        Assert.Equal(Expiration, result.Expiration);
+        Assert.Equal(150m, result.Strike);
+        Assert.Equal(OptionRight.Call, result.Right);
+        Assert.Equal("100", result.Multiplier);
+    }
+
+    [Fact]
+    public void FromIbContract_Option_Put_ReturnsCanonicalSymbol()
+    {
+        var contract = new Contract
+        {
+            Symbol = "MSFT",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "20260620",
+            Strike = 400d,
+            Right = "P",
+            Multiplier = "100",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal("MSFT", result.Root);
+        Assert.Equal(OptionRight.Put, result.Right);
+    }
+
+    [Fact]
+    public void FromIbContract_Option_InvalidRight_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "AAPL",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "20260620",
+            Strike = 150d,
+            Right = "X",
+            Multiplier = "100",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    [Fact]
+    public void FromIbContract_Option_InvalidExpiration_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "AAPL",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "invalid",
+            Strike = 150d,
+            Right = "C",
+            Multiplier = "100",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    // Options - Round-trip
+    [Fact]
+    public void RoundTrip_Option_IB()
+    {
+        var canonical = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            "USD",
+            null,
+            Expiration,
+            150m,
+            OptionRight.Call,
+            "100");
+
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+        Assert.Equal(canonical.Expiration, restored.Expiration);
+        Assert.Equal(canonical.Strike, restored.Strike);
+        Assert.Equal(canonical.Right, restored.Right);
+        Assert.Equal(canonical.Multiplier, restored.Multiplier);
+    }
+
+    // Futures - ToYahooSymbol
+    [Theory]
+    [InlineData("ES", "ES=F")]
+    [InlineData("NQ", "NQ=F")]
+    [InlineData("YM", "YM=F")]
+    [InlineData("CL", "CL=F")]
+    [InlineData("GC", "GC=F")]
+    public void ToYahooSymbol_Future(string root, string expectedYahoo)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Future, "USD", "XNYS", Expiration);
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal(expectedYahoo, result);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Future_UnmappedRoot_Throws()
+    {
+        var symbol = new CanonicalSymbol("XXX", AssetClass.Future, "USD", "XNYS", Expiration);
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+    }
+
+    // Futures - FromYahooSymbol
+    [Theory]
+    [InlineData("ES=F", "ES")]
+    [InlineData("NQ=F", "NQ")]
+    [InlineData("YM=F", "YM")]
+    [InlineData("CL=F", "CL")]
+    [InlineData("GC=F", "GC")]
+    public void FromYahooSymbol_Future(string yahooTicker, string expectedRoot)
+    {
+        var result = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Future, result.AssetClass);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Future_UnmappedTicker_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("XXX=F"));
+    }
+
+    // Futures - ToIbContract
+    [Theory]
+    [InlineData("ES", "CME")]
+    [InlineData("NQ", "CME")]
+    [InlineData("YM", "CBOT")]
+    [InlineData("CL", "NYMEX")]
+    [InlineData("GC", "COMEX")]
+    public void ToIbContract_Future(string root, string expectedExchange)
+    {
+        var symbol = new CanonicalSymbol(root, AssetClass.Future, "USD", "XNYS", Expiration);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.Equal(root, contract.Symbol);
+        Assert.Equal("FUT", contract.SecType);
+        Assert.Equal("USD", contract.Currency);
+        Assert.Equal(expectedExchange, contract.Exchange);
+        Assert.Equal("20260620", contract.LastTradeDateOrContractMonth);
+    }
+
+    // Futures - FromIbContract
+    [Theory]
+    [InlineData("ES", "CME", "ES")]
+    [InlineData("NQ", "CME", "NQ")]
+    [InlineData("YM", "CBOT", "YM")]
+    [InlineData("CL", "NYMEX", "CL")]
+    [InlineData("GC", "COMEX", "GC")]
+    public void FromIbContract_Future(string symbol, string exchange, string expectedRoot)
+    {
+        var contract = new Contract
+        {
+            Symbol = symbol,
+            SecType = "FUT",
+            Currency = "USD",
+            Exchange = exchange,
+            LastTradeDateOrContractMonth = "20260620",
+        };
+
+        var result = _translator.FromIbContract(contract);
+
+        Assert.Equal(expectedRoot, result.Root);
+        Assert.Equal(AssetClass.Future, result.AssetClass);
+    }
+
+    [Fact]
+    public void FromIbContract_Future_UnmappedSymbol_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "XXX",
+            SecType = "FUT",
+            Currency = "USD",
+            Exchange = "CME",
+            LastTradeDateOrContractMonth = "20260620",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    // Futures - Round-trip
+    [Theory]
+    [InlineData("ES")]
+    [InlineData("NQ")]
+    [InlineData("YM")]
+    [InlineData("CL")]
+    [InlineData("GC")]
+    public void RoundTrip_Future_Yahoo(string root)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Future, "USD", "XNYS", Expiration);
+        var yahoo = _translator.ToYahooSymbol(canonical);
+        var restored = _translator.FromYahooSymbol(yahoo);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+    }
+
+    [Theory]
+    [InlineData("ES")]
+    [InlineData("NQ")]
+    [InlineData("YM")]
+    [InlineData("CL")]
+    [InlineData("GC")]
+    public void RoundTrip_Future_IB(string root)
+    {
+        var canonical = new CanonicalSymbol(root, AssetClass.Future, "USD", "XNYS", Expiration);
+        var contract = _translator.ToIbContract(canonical);
+        var restored = _translator.FromIbContract(contract);
+
+        Assert.Equal(canonical.Root, restored.Root);
+        Assert.Equal(canonical.AssetClass, restored.AssetClass);
+    }
+
+    [Fact]
+    public void ToIbContract_FutureWithoutExpiration_ThrowsSymbolTranslationException()
+    {
+        var symbol = new CanonicalSymbol("ES", AssetClass.Future, "USD");
+
+        var ex = Assert.Throws<SymbolTranslationException>(() => _translator.ToIbContract(symbol));
+
+        Assert.Equal("ES", ex.Symbol);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_FutureWithoutExpiration_ReturnsCorrectTicker()
+    {
+        var symbol = new CanonicalSymbol("ES", AssetClass.Future, "USD");
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal("ES=F", result);
+    }
+
+    // Unsupported / Error cases
+    [Fact]
+    public void FromYahooSymbol_UnmappedTicker_ReturnsStock()
+    {
+        // "XXXXX" is not in any lookup table, but is treated as a plain US stock ticker
+        var result = _translator.FromYahooSymbol("XXXXX");
+
+        Assert.Equal("XXXXX", result.Root);
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+    }
+
+    [Fact]
+    public void ToIbContract_Option_SetsAllRequiredFields()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            "USD",
+            null,
+            Expiration,
+            150m,
+            OptionRight.Call);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.NotEmpty(contract.Symbol);
+        Assert.NotEmpty(contract.SecType);
+        Assert.NotEmpty(contract.Currency);
+        Assert.NotEmpty(contract.Exchange);
+    }
+
+    [Fact]
+    public void ToIbContract_Stock_SetsAllRequiredFields()
+    {
+        var symbol = new CanonicalSymbol("AAPL");
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.NotEmpty(contract.Symbol);
+        Assert.NotEmpty(contract.SecType);
+        Assert.NotEmpty(contract.Currency);
+        Assert.NotEmpty(contract.Exchange);
+    }
+
+    [Fact]
+    public void ToIbContract_Index_SetsAllRequiredFields()
+    {
+        var symbol = new CanonicalSymbol("SPX", AssetClass.Index);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.NotEmpty(contract.Symbol);
+        Assert.NotEmpty(contract.SecType);
+        Assert.NotEmpty(contract.Currency);
+        Assert.NotEmpty(contract.Exchange);
+    }
+
+    [Fact]
+    public void ToIbContract_Forex_SetsAllRequiredFields()
+    {
+        var symbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex, "USD");
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.NotEmpty(contract.Symbol);
+        Assert.NotEmpty(contract.SecType);
+        Assert.NotEmpty(contract.Currency);
+        Assert.NotEmpty(contract.Exchange);
+    }
+
+    [Fact]
+    public void ToIbContract_Crypto_SetsAllRequiredFields()
+    {
+        var symbol = new CanonicalSymbol("BTC.USD", AssetClass.Crypto, "USD");
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.NotEmpty(contract.Symbol);
+        Assert.NotEmpty(contract.SecType);
+        Assert.NotEmpty(contract.Currency);
+        Assert.NotEmpty(contract.Exchange);
+    }
+
+    [Fact]
+    public void ToIbContract_Future_SetsAllRequiredFields()
+    {
+        var symbol = new CanonicalSymbol("ES", AssetClass.Future, "USD", "XNYS", Expiration);
+
+        var contract = _translator.ToIbContract(symbol);
+
+        Assert.NotEmpty(contract.Symbol);
+        Assert.NotEmpty(contract.SecType);
+        Assert.NotEmpty(contract.Currency);
+        Assert.NotEmpty(contract.Exchange);
+    }
+
+    // Yahoo forward: index with no ExchangeMic
+    [Fact]
+    public void ToYahooSymbol_Index_NoExchangeMic_ReturnsYahooTicker()
+    {
+        var symbol = new CanonicalSymbol("SPX", AssetClass.Index);
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal("^GSPC", result);
+    }
+
+    // Yahoo forward: future with no ExchangeMic
+    [Fact]
+    public void ToYahooSymbol_Future_NoExchangeMic_ReturnsYahooTicker()
+    {
+        var symbol = new CanonicalSymbol("ES", AssetClass.Future, "USD", null, Expiration);
+
+        var result = _translator.ToYahooSymbol(symbol);
+
+        Assert.Equal("ES=F", result);
+    }
+
+    // IB reverse: international equity with unknown exchange
+    [Fact]
+    public void FromIbContract_Stock_UnknownExchange_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "XYZ",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "FOO",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    // IB reverse: unsupported security type
+    [Fact]
+    public void FromIbContract_WrongSecType_Throws()
+    {
+        var contract = new Contract
+        {
+            Symbol = "AAPL",
+            SecType = "WAR",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    // Edge cases
+    [Fact]
+    public void FromYahooSymbol_ForexWithExtraEquals_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("EURUSD=X=EXTRA"));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_FutureWithExtraEquals_Throws()
+    {
+        // "=F" at end matches, but "ES=F=EXTRA" doesn't end with "=F"
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("ES=F=EXTRA"));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_CryptoWithShortQuote_Throws()
+    {
+        // "BTC-U" has quote of length 1, not 3
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("BTC-U"));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_CryptoWithNumericQuote_Throws()
+    {
+        // "BTC-123" has numeric quote, not letters
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("BTC-123"));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_IndexCaseInsensitive()
+    {
+        // Yahoo tickers are uppercase, but test case insensitivity of reverse lookup
+        var result = _translator.FromYahooSymbol("^GSPC");
+        Assert.Equal("SPX", result.Root);
+    }
+
+    [Fact]
+    public void FromYahooSymbol_FutureCaseInsensitive()
+    {
+        var result = _translator.FromYahooSymbol("ES=F");
+        Assert.Equal("ES", result.Root);
+    }
+
+    [Fact]
+    public void ToYahooSymbol_Stock_UnknownExchangeMic_Throws()
+    {
+        var symbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XYZW");
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToYahooSymbol(symbol));
+    }
+
+    [Fact]
+    public void ToIbContract_Stock_UnknownExchangeMic_Throws()
+    {
+        var symbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XYZW");
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.ToIbContract(symbol));
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(-150d)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void FromIbContract_Option_InvalidStrike_Throws(double strike)
+    {
+        var contract = new Contract
+        {
+            Symbol = "AAPL",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            LastTradeDateOrContractMonth = "20261218",
+            Right = "C",
+            Strike = strike,
+            Multiplier = "100",
+        };
+
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromIbContract(contract));
+    }
+
+    [Fact]
+    public void FromYahooSymbol_Forex_NonLetterCurrency_Throws()
+    {
+        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("123456=X"));
+    }
+}

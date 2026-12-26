@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using IBApi;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
+using OpenQuant.Symbols;
 
 namespace OpenQuant.Providers.InteractiveBrokers;
 
@@ -15,7 +16,7 @@ namespace OpenQuant.Providers.InteractiveBrokers;
 /// OpenTws.IbApi library. It translates the callback‑based IB API into task‑based
 /// async methods. The client maintains a single socket connection per instance.
 /// </summary>
-public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
+public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractResolver, IDisposable
 {
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ConnectPollInterval = TimeSpan.FromMilliseconds(50);
@@ -582,6 +583,55 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
     }
 
     /// <inheritdoc/>
+    public async Task<Contract> ResolveContractAsync(
+        IbConnectionInfo connectionInfo,
+        Contract candidate,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
+
+        int reqId = NextRequestId();
+        Task<IReadOnlyList<ContractDetails>> task = _wrapper.RequestContractDetailsAsync(reqId);
+
+        try
+        {
+            Send(() => _socket.reqContractDetails(reqId, candidate));
+            IReadOnlyList<ContractDetails> details = await task.WaitAsync(
+                TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+
+            if (details.Count == 0)
+            {
+                return await ResolveViaMatchingSymbolsAsync(candidate, cancellationToken).ConfigureAwait(false);
+            }
+
+            Contract? uniqueMatch = FindUniqueMatch(details, candidate.Symbol, candidate.SecType, candidate.Currency);
+            if (uniqueMatch is not null)
+            {
+                return new Contract
+                {
+                    ConId = uniqueMatch.ConId,
+                    Symbol = uniqueMatch.Symbol,
+                    SecType = uniqueMatch.SecType,
+                    Currency = uniqueMatch.Currency,
+                    Exchange = uniqueMatch.Exchange,
+                    PrimaryExch = uniqueMatch.PrimaryExch,
+                    TradingClass = uniqueMatch.TradingClass,
+                    IncludeExpired = false,
+                };
+            }
+
+            // No unique match found via contract details; fall back to matching symbols.
+            return await ResolveViaMatchingSymbolsAsync(candidate, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            _wrapper.AbandonContractDetailsRequest(reqId);
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
         IbConnectionInfo connectionInfo,
         Contract contract,
@@ -1009,6 +1059,93 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
     }
 
     /// <summary>
+    /// Finds a unique contract among details matching the expected symbol, security type, and currency.
+    /// Prefers exact symbol matches over SMART, then candidates. Throws on ambiguous ConIds within
+    /// the same tier. Ignores ConId less than or equal to zero and deduplicates identical ConIds.
+    /// </summary>
+    internal static Contract? FindUniqueMatch(
+        IReadOnlyList<ContractDetails> details,
+        string expectedSymbol,
+        string expectedSecType,
+        string expectedCurrency)
+    {
+        Contract? exactMatch = null;
+        int? exactMatchConId = null;
+        Contract? smartMatch = null;
+        int? smartMatchConId = null;
+        Contract? candidateMatch = null;
+        var seenConIds = new HashSet<int>();
+
+        foreach (Contract contract in details.Select(d => d.Contract).Where(c => c is not null && c.ConId > 0))
+        {
+            // Ignore duplicate ContractDetails entries with the same ConId.
+            if (!seenConIds.Add(contract.ConId))
+            {
+                continue;
+            }
+
+            string actualSecType = (contract.SecType ?? string.Empty).ToUpperInvariant();
+            if (!string.Equals(expectedSecType, actualSecType, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string actualCurrency = (contract.Currency ?? string.Empty).ToUpperInvariant();
+            if (!string.Equals(expectedCurrency, actualCurrency, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.Equals(contract.Symbol, expectedSymbol, StringComparison.OrdinalIgnoreCase))
+            {
+                // Symbol doesn't match candidate — this is a related contract, not the exact one.
+                // Prefer SMART exchange for the fallback match.
+                if (string.Equals(contract.Exchange, "SMART", StringComparison.Ordinal))
+                {
+                    if (smartMatchConId is not null && smartMatchConId != contract.ConId)
+                    {
+                        throw new SymbolTranslationException(
+                            $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
+                            $"multiple SMART-matched contracts found (ConIds {smartMatchConId} and {contract.ConId}).");
+                    }
+
+                    smartMatch = contract;
+                    smartMatchConId = contract.ConId;
+                }
+                else if (candidateMatch is null)
+                {
+                    candidateMatch = contract;
+                }
+            }
+            else
+            {
+                // Exact symbol match — prefer this one.
+                if (exactMatchConId is not null && exactMatchConId != contract.ConId)
+                {
+                    throw new SymbolTranslationException(
+                        $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
+                        $"multiple exact-matched contracts found (ConIds {exactMatchConId} and {contract.ConId}).");
+                }
+
+                exactMatch = contract;
+                exactMatchConId = contract.ConId;
+            }
+        }
+
+        if (exactMatch is not null)
+        {
+            return exactMatch;
+        }
+
+        if (smartMatch is not null)
+        {
+            return smartMatch;
+        }
+
+        return candidateMatch;
+    }
+
+    /// <summary>
     /// Resolves the currency of an account summary from the per-tag currencies reported by IB.
     /// </summary>
     /// <param name="data">The account summary tags.</param>
@@ -1250,6 +1387,73 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
         if (_disposed)
         {
             throw new ObjectDisposedException(nameof(InteractiveBrokersClient));
+        }
+    }
+
+    private async Task<Contract> ResolveViaMatchingSymbolsAsync(
+        Contract candidate,
+        CancellationToken cancellationToken)
+    {
+        int reqId = NextRequestId();
+        Task<ContractDescription[]> task = _wrapper.RequestSymbolSamplesAsync();
+
+        Send(() => _socket.reqMatchingSymbols(reqId, candidate.Symbol));
+
+        try
+        {
+            ContractDescription[] descriptions = await task.WaitAsync(
+                TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+
+            string expectedSecType = candidate.SecType?.ToUpperInvariant() ?? string.Empty;
+            string expectedCurrency = candidate.Currency?.ToUpperInvariant() ?? string.Empty;
+            Contract? uniqueMatch = null;
+
+            foreach (Contract? contract in descriptions.Select(d => d.Contract).Where(c => c is not null && c.ConId > 0))
+            {
+                string actualSecType = (contract.SecType ?? string.Empty).ToUpperInvariant();
+                if (!string.Equals(expectedSecType, actualSecType, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string actualCurrency = (contract.Currency ?? string.Empty).ToUpperInvariant();
+                if (!string.Equals(expectedCurrency, actualCurrency, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (uniqueMatch is not null)
+                {
+                    throw new SymbolTranslationException(
+                        $"Ambiguous contract resolution for symbol '{candidate.Symbol}': " +
+                        $"multiple matching contracts found via reqMatchingSymbols (ConIds {uniqueMatch.ConId} and {contract.ConId}).");
+                }
+
+                uniqueMatch = contract;
+            }
+
+            if (uniqueMatch is not null)
+            {
+                return new Contract
+                {
+                    ConId = uniqueMatch.ConId,
+                    Symbol = uniqueMatch.Symbol,
+                    SecType = uniqueMatch.SecType,
+                    Currency = uniqueMatch.Currency,
+                    Exchange = uniqueMatch.Exchange,
+                    PrimaryExch = uniqueMatch.PrimaryExch,
+                    TradingClass = uniqueMatch.TradingClass,
+                    IncludeExpired = false,
+                };
+            }
+
+            throw new SymbolTranslationException(
+                $"No matching contracts found for symbol '{candidate.Symbol}' via reqMatchingSymbols.");
+        }
+        catch (Exception)
+        {
+            _wrapper.AbandonSymbolSamplesRequest();
+            throw;
         }
     }
 }
