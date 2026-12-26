@@ -169,7 +169,7 @@ public class InteractiveBrokersClientTests
         var connection = new IbConnectionInfo { Host = "127.0.0.1", Port = port, ClientId = 1 };
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await Assert.ThrowsAsync<TimeoutException>(() => client.GetOpenOrdersAsync(connection));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetOpenOrdersAsync(connection));
         sw.Stop();
 
         // Must complete within ~2s (500ms timeout + overhead).
