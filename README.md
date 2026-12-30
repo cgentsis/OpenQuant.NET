@@ -11,6 +11,7 @@ OpenQuant.NET is an open‑source .NET library providing unified financial data 
 - **Yahoo Finance provider** - Built-in provider for retrieving historical and latest candle data
 - **Portfolio provider abstraction** - `IPortfolioProvider` for read-only account summary, holdings, open orders, trades, margin, and per-fill execution data
 - **Interactive Brokers / TWS provider** - Built-in providers for historical candle data (`TwsHistoricalDataProvider`), portfolio/account data (`InteractiveBrokersProvider`), and low-level API operations (`InteractiveBrokersClient`), built on OpenTws.IbApi 9.79.1
+- **Option premium prices** – `IOptionsProvider` for one-shot option chain snapshots (bid/ask/last per strike) scoped by strike range, days-to-expiry window, and side, implemented by both the Yahoo Finance and Interactive Brokers providers
 - **Detailed portfolio models** - `AccountSummary`, `MarginInfo`, `PortfolioHolding`, `OpenOrder`, `Trade`, `ExecutionFill`, and `Instrument` contract identity (ConId, expiration, strike, right, multiplier, exchange)
 - **Technical analysis** – 150+ indicators (now including Math Transforms, Math Operators, extra Overlap Studies, Momentum, Volume, and Volatility indicators) as chainable TPL Dataflow `TransformBlock` pipeline stages
   - Moving Averages: SMA, EMA, WMA, HMA, DEMA, TEMA, T3, TRIMA, KAMA, Median
@@ -235,6 +236,53 @@ Each `InteractiveBrokersClient` owns one socket; keep it alive for the session a
 `using`. `Instrument` on holdings, orders, trades, and fills carries `ConId`, `Strike`, `Right`,
 `LastTradeDateOrContractMonth`, `Multiplier`, and `Exchange` for option/future identity;
 `UnderlyingConId` is always `null` with OpenTws.IbApi 9.79.1.
+
+### Retrieving Option Premium Prices
+
+```csharp
+using OpenQuant;
+using OpenQuant.Models;
+using OpenQuant.Providers.YahooFinance;
+
+using var httpClient = new HttpClient();
+var provider = new YahooFinanceProvider(httpClient);
+
+// Unscoped — all expiries, all strikes, both sides
+var quotes = await provider.GetOptionPricesAsync("AAPL");
+
+// Scoped — calls only, strikes 170–190, 7–45 DTE
+var scope = new OptionScope
+{
+    MinStrike = 170,
+    MaxStrike = 190,
+    MinExpiryDays = 7,
+    MaxExpiryDays = 45,
+    Right = OptionRights.Calls,
+};
+var scopedQuotes = await provider.GetOptionPricesAsync("AAPL", scope);
+```
+
+```csharp
+using OpenQuant;
+using OpenQuant.Models;
+using OpenQuant.Providers.InteractiveBrokers;
+
+var connection = new IbConnectionInfo
+{
+    Host = "127.0.0.1",
+    Port = 4002,
+    ClientId = 12,
+};
+
+using var options = new InteractiveBrokersProvider(connection);
+var quotes = await options.GetOptionPricesAsync("AAPL", scope);
+```
+
+- **Scope semantics:** `MinStrike`/`MaxStrike` are inclusive strike bounds; `MinExpiryDays`/`MaxExpiryDays` are inclusive days-to-expiry (calendar-day difference between today and expiry; time-of-day is ignored, 0 = expires today). A specific expiry is selected by setting `MinExpiryDays == MaxExpiryDays`. Omitting the scope (or passing `null`) returns all expiries, all strikes, and both sides.
+- **Result ordering:** expiry ascending, then strike ascending, then right (`Call` before `Put`).
+- **Null values:** `Bid`, `Ask`, and `Last` may be `null` when the source does not have a price.
+- **ContractId:** differs per provider — Yahoo returns the `contractSymbol` string; Interactive Brokers returns the `conId` as a string.
+- **Legacy constructor note:** the legacy `InteractiveBrokersProvider(IInteractiveBrokersClient)` constructor does not support options; calling `GetOptionPricesAsync` on it throws `InvalidOperationException`.
 
 ### Computing Technical Indicators
 
@@ -543,12 +591,18 @@ Both are configured in `Directory.Build.props` with `TreatWarningsAsErrors=true`
 | `GetMarginInfoAsync(connectionInfo, cancellationToken = default)` | `Task<MarginInfo>` | Initial/maintenance margin and available funds |
 | `GetExecutionFillsAsync(connectionInfo, executionFilter = null, cancellationToken = default)` | `Task<IReadOnlyList<ExecutionFill>>` | Full per-fill detail including commission and realized P&L |
 
+### `IOptionsProvider` (`OpenQuant`)
+
+| Member | Returns | Description |
+|---|---|---|
+| `GetOptionPricesAsync(symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes for a symbol |
+
 ### Interactive Brokers providers (`OpenQuant.Providers.InteractiveBrokers`)
 
 | Type | Description |
 |---|---|
-| `InteractiveBrokersProvider` | Sealed `IPortfolioProvider` implementation. Constructor: `InteractiveBrokersProvider(IInteractiveBrokersClient client)`. Forwards every call to the injected client. |
-| `IInteractiveBrokersClient` | Low-level contract. Mirrors the portfolio queries but exposes `GetExecutionsAsync(connectionInfo, executionFilter = null, cancellationToken = default)` and its alias `GetExecutionLotsAsync(...)` instead of `GetExecutionFillsAsync`. |
+| `InteractiveBrokersProvider` | Sealed. Implements `IPortfolioProvider` and `IOptionsProvider`. Two constructors: `InteractiveBrokersProvider(IInteractiveBrokersClient client)` (legacy, portfolio only; `GetOptionPricesAsync` throws `InvalidOperationException`) and `InteractiveBrokersProvider(IbConnectionInfo connectionInfo, RetryOptions? retryOptions = null)` (creates and owns its own client; supports options; disposing the provider disposes the client). |
+| `IInteractiveBrokersClient` | Low-level contract. Mirrors the portfolio queries but exposes `GetExecutionsAsync(connectionInfo, executionFilter = null, cancellationToken = default)` and its alias `GetExecutionLotsAsync(...)`, plus `GetOptionPricesAsync(connectionInfo, symbol, scope = null, cancellationToken = default)` for option premium quotes. |
 | `InteractiveBrokersClient` | Public, disposable implementation (`IDisposable`) with a parameterless constructor; connects on first request. The `TimeSpan` timeout constructor is internal. |
 
 ### `IbConnectionInfo` and portfolio models (`OpenQuant.Models`)
@@ -563,6 +617,10 @@ Unless noted otherwise, all properties below are required.
 - `Trade`: `int TradeId`, `string ExecId`, `string AccountId`, `string Symbol`, `decimal Quantity`, `decimal Price`, `DateTimeOffset? ExecutionTime` (optional), `string Side`, `Instrument Instrument`.
 - `ExecutionFill`: `int OrderId`, `int PermId`, `int ClientId`, `string ExecId`, `DateTimeOffset? Time` (optional), `string Account`, `string Exchange`, `string Side`, `decimal Quantity`, `decimal Price`, `decimal CumulativeQuantity`, `decimal AveragePrice`, `string Symbol`, `Instrument Instrument`, `decimal Commission`, `string CommissionCurrency`, `decimal RealizedPnL`, `decimal Yield`, `int YieldRedemptionDate`, `string ModelCode`, `string OrderReference`, `string? EconomicValueRule` (optional), `double EconomicValueMultiplier`, `string LastLiquidity`.
 - `Instrument`: `string SecurityType`, `int ConId`, `string LocalSymbol`, `string Exchange`, `string? LastTradeDateOrContractMonth`, `decimal? Strike`, `string? Right`, `string? Multiplier`, `string? Currency`, `string? TradingClass`, `string? PrimaryExchange`, `int? UnderlyingConId` (always `null` with OpenTws.IbApi 9.79.1).
+- `OptionQuote`: `string Symbol`, `string ContractId`, `double Strike`, `DateTime Expiry`, `OptionRight Right`, `double? Bid`, `double? Ask`, `double? Last`.
+- `OptionScope`: `double? MinStrike`, `double? MaxStrike`, `int? MinExpiryDays`, `int? MaxExpiryDays`, `OptionRights Right` (all optional; `null` scope = all expiries, all strikes, both sides).
+- `OptionRight`: `Call`, `Put`.
+- `OptionRights`: flags — `None = 0`, `Calls = 1`, `Puts = 2`, `All = Calls | Puts`.
 
 ### `MovingAverage`
 
@@ -721,10 +779,11 @@ Low-level client over the official OpenTws.IbApi library. Manages a single socke
 | `GetMarginInfoAsync(connectionInfo)` | `Task<MarginInfo>` | Initial/maintenance margin, available funds |
 | `GetExecutionsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Full execution lots with commission and P&L |
 | `GetHistoricalCandlesAsync(connectionInfo, contract, from, to)` | `Task<IReadOnlyList<Candle>>` | Historical OHLCV for a specific `IBApi.Contract` |
+| `GetOptionPricesAsync(connectionInfo, symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes for a symbol |
 
 ### `InteractiveBrokersProvider`
 
-Implements `IPortfolioProvider` using an `InteractiveBrokersClient`. Provides a high-level interface for portfolio and account data.
+Implements `IPortfolioProvider` and `IOptionsProvider` using an `InteractiveBrokersClient`. Provides a high-level interface for portfolio, account, and option premium data.
 
 | Member | Returns | Description |
 |---|---|---|
@@ -735,10 +794,15 @@ Implements `IPortfolioProvider` using an `InteractiveBrokersClient`. Provides a 
 | `GetTradesAsync(connectionInfo)` | `Task<IReadOnlyList<Trade>>` | Recent trades |
 | `GetMarginInfoAsync(connectionInfo)` | `Task<MarginInfo>` | Margin information |
 | `GetExecutionFillsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Execution fills |
+| `GetOptionPricesAsync(symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes (owning constructor only) |
 
 ### `YahooFinanceProvider`
 
-Implements `IMarketDataProvider` using the Yahoo Finance v8 chart API. Accepts an `HttpClient` and an optional `baseUri` override for testing.
+Implements `IMarketDataProvider` and `IOptionsProvider` using the Yahoo Finance v8 chart API and v7 options endpoint. Accepts an `HttpClient` and an optional `baseUri` override for testing.
+
+| Member | Returns | Description |
+|---|---|---|
+| `GetOptionPricesAsync(symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes for a symbol |
 
 ## License
 
