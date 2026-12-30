@@ -56,7 +56,9 @@ single response in memory).
    - **Mapping:** each kept contract →
      `new OptionQuote(symbol, contractSymbol, strike, expiry, right, bid, ask,
      lastPrice)`. A contract with a null `contractSymbol` or null `strike` is
-     skipped (defensive; the live API always supplies both). `Bid`/`Ask`/
+     skipped (defensive; the live API always supplies both). Results are sorted
+     by expiry → strike → right (shared `OptionQuoteComparer`; Call before Put)
+     before return. `Bid`/`Ask`/
      `Last` map through as-is (null stays null — decision D9).
    - Returns `IReadOnlyList<OptionQuote>`; an empty chain (no `result`, or all
      filtered out) returns an empty list, not an exception.

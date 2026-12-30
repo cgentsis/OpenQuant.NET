@@ -41,10 +41,15 @@ implementing the full option chain flow over the TWS API, with scoping applied
      skips that parameter (`continue`); a cancellation rethrows
      `OperationCanceledException`.
    - **Scope filter:** from the returned `ContractDetails` list, keep contracts
-     whose DTE (expiry date − today, inclusive, injectable clock — decision
-     D10) is within `MinExpiryDays`/`MaxExpiryDays`, whose `Strike` is within
-     `MinStrike`/`MaxStrike`, and whose right matches `scope.Right`. A null
-     scope keeps everything.
+     whose DTE (shared `ExpiryDays.DaysToExpiry` — calendar-day difference,
+     0 = expires today, injectable clock — decision D10) is within
+     `MinExpiryDays`/`MaxExpiryDays`, whose `Strike` is within
+     `MinStrike`/`MaxStrike`, and whose right matches `scope.Right`. Contracts
+     whose expiry cannot be parsed or whose right is neither "C" nor "P"
+     (null-safe) are always skipped, regardless of scope — no sentinel quotes
+     (council review fix, 2026-12-31). A null scope keeps everything. Results
+     are sorted with the shared `OptionQuoteComparer` (expiry → strike →
+     right) before return.
    - **Snapshot prices:** for each in-scope contract, acquire a semaphore
      slot **before** issuing the request (so at most `MaxConcurrentSnapshots`
      snapshots are in flight at any time), allocate a request id, and call

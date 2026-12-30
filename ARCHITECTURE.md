@@ -56,6 +56,10 @@ New (2026-12-27 plan):
   days-to-expiry window, `int?`; a specific expiry is selected by
   `MinExpiryDays == MaxExpiryDays`; null window = all expiries), `Right`
   (`OptionRights`, default `All`).
+- `OptionQuoteComparer` — internal `IComparer<OptionQuote>` (expiry ascending,
+  then strike ascending, then right, Call before Put); both providers sort their
+  results with it, fulfilling the documented "ordered by expiry then strike"
+  contract.
 
 ## Provider architecture
 
@@ -82,7 +86,8 @@ New (2026-12-27 plan):
   thrown as an internal `OptionsRequestException` (an `HttpRequestException`
   subclass) that carries the failed `HttpResponseMessage`, so the retry policy
   can inspect the status and the `Retry-After` header (`.NET 11`'s
-  `HttpRequestException` no longer exposes the response).
+  `HttpRequestException` no longer exposes the response). Results are sorted
+  with the shared `OptionQuoteComparer` before return.
 
 ### Interactive Brokers (`src/OpenQuant.NET/Providers/InteractiveBrokers/`)
 
@@ -119,7 +124,11 @@ New (2026-12-27 plan):
   parallelism via an internal `MaxConcurrentSnapshots` property, default 8) →
   wait for `tickPrice` (BID/ASK/LAST), completed by `tickSnapshotEnd`.
   Scoping happens *before* market-data requests so out-of-scope contracts never
-  cost a snapshot call. The whole sequence runs under the shared retry helper;
+  cost a snapshot call. The scope filter always skips contracts whose expiry
+  cannot be parsed or whose right is neither "C" nor "P" (regardless of scope —
+  no sentinel quotes). Results are sorted with the shared `OptionQuoteComparer`
+  (expiry → strike → right) before return. The whole sequence runs under the
+  shared retry helper;
   a single failed snapshot skips that contract (console log) instead of failing
   the call. `InteractiveBrokersClient` is unsealed with `internal virtual`
   request primitives (`EnsureConnectedAsync`, `RequestOptionParametersAsync`,
@@ -161,6 +170,14 @@ Policy is configured per provider via an internal `RetryOptions` record supplied
 through constructor parameters (Yahoo: optional parameter on the existing ctor;
 IB: optional parameter on the new ctor overload).
 
+### DTE semantics *(new, 2026-12-27 plan)*
+
+Both providers compute days-to-expiry with the shared internal
+`ExpiryDays.DaysToExpiry(expiry, now)` (`src/OpenQuant.NET/Infrastructure/`):
+the calendar-day difference between the current date and the expiry date
+(0 = expires today; negative = already expired; time-of-day ignored). The
+`OptionScope` DTE bounds are inclusive.
+
 ### Error handling
 
 - Providers throw for invalid input (e.g. null/empty symbol) and for terminal
@@ -173,10 +190,13 @@ IB: optional parameter on the new ctor overload).
 ### Performance
 
 The 2026-12-27 plan sets a budget of **API latency + ≤ 50 ms library
-orchration overhead** for `GetOptionPricesAsync`. The budget covers in-process
+orchestration overhead** for `GetOptionPricesAsync`. The budget covers in-process
 work only (filtering, mapping, retry bookkeeping), not network round-trips.
 IB scoping reduces the dominant latency cost (fewer `reqMktData` snapshot
-calls); Yahoo pays one request regardless and filters in memory.
+calls); Yahoo pays one request regardless and filters in memory. Measured
+(2026-12-30, `OptionRetrievalBudgetTests`, warm-up + min of 5 runs, ~1000
+quotes, mocked I/O): Yahoo 4.25 ms, IB 1.55 ms — well within budget;
+re-verified after the council ordering fix.
 
 ## Testing strategy
 
@@ -185,6 +205,11 @@ calls); Yahoo pays one request regardless and filters in memory.
   - IB: `InteractiveBrokersClientTests`, `EWrapperImplTests` (internal access via
     `InternalsVisibleTo`), `InteractiveBrokersProviderTests` — mocked
     `IInteractiveBrokersClient` / direct wrapper invocation.
+  - New option feature: `OptionModelsTests`, `OptionQuoteComparerTests`,
+    `RetryTests`, `ExpiryDaysTests`, `YahooOptionDtoTests`, and
+    `OptionRetrievalBudgetTests` (50 ms budget, ~1000 quotes, mocked I/O);
+    opt-in integration tests `IbOptionsIntegrationTests` and
+    `YahooOptionsIntegrationTests`.
 - **Opt-in integration tests**:
   - IB live tests (`Integration/IbIntegration*`) run only when
     `interactive-brokers.local.json` exists in the test output folder with
@@ -212,3 +237,12 @@ calls); Yahoo pays one request regardless and filters in memory.
   `tickSnapshotEnd` (no `mktDataEnd` in this package). Added `OptionParameter`
   and `OptionSnapshot` internal records, grace/timeout configurable
   properties, and comprehensive tests (89 EWrapperImpl tests, all passing).
+- **2026-12-31** — Council review fixes: DTE standardized to the shared
+  `ExpiryDays` helper (calendar-day difference; IB previously used
+  `Math.Ceiling((expiry - now).TotalDays)`); shared `OptionQuoteComparer`
+  added and both providers now sort results (IB previously returned insertion
+  order, violating the documented contract); the IB scope filter now always
+  skips unparseable expiries and unknown/null rights (no sentinel quotes,
+  null-safe right check); three vacuous `Assert.True(true)` tests replaced
+  with real assertions; README updated with the option feature. See
+  `docs/reviews/code.md` (gitignored local report).

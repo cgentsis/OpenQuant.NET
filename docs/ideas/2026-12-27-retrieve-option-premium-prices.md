@@ -33,7 +33,7 @@ Retrieve the **current option premium prices** (bid, ask, last) for each availab
 *None – all open items have been resolved.*
 
 ## Implementation Details (not part of the artifact, but documented for developers)
-- **Exact API**: Use the IB client’s `GetOptionChain` / `GetOptionQuotes` methods and the Yahoo Finance client’s corresponding endpoints (e.g., `YahooFinanceApi.GetOptionChainAsync`).
+- **Exact API** (verified during implementation; the initial brainstorm names were placeholders): IB — `reqSecDefOptParams` → `reqContractDetails` (per option parameter) → `reqMktData` snapshot per in-scope contract (completed by `tickPrice`/`tickSnapshotEnd`); Yahoo — `GET /v7/finance/options/{symbol}` with cookie + crumb auth.
 - **Error handling**: Implement retries with exponential back‑off when a failure does not include a `Retry-After` header, respecting a configurable maximum retry count.
 - **Security**: Follow each API’s required authentication mechanism (environment variables, secret store, or OAuth as appropriate).
 

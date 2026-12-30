@@ -88,6 +88,7 @@ M4:  10 (after 5 and 9)┘
 | D10 | Injectable clock (internal, default `DateTime.UtcNow`) for DTE computation in both providers | Makes DTE filtering deterministic in unit tests (assumption A9). |
 | D11 | `ARCHITECTURE.md` created at repo root as a baseline (it did not exist) | The planning skill requires an architecture baseline to plan against; user confirmed "write artifacts". |
 | D12 | IB contract enumeration uses `reqContractDetails` with a partial option contract (empty expiry) after `reqSecDefOptParams` | The TWS API has no dedicated "list expiries" call; a partial contract search returns all matching option contracts (conId, expiry, strike, right). |
+| D13 | Council review (2026-12-31): DTE standardized to the shared internal `ExpiryDays.DaysToExpiry` (calendar-day difference, 0 = expires today); results sorted by the shared `OptionQuoteComparer` (expiry → strike → right, Call before Put) in both providers; the IB filter always skips unparseable expiries and unknown/null rights (no sentinel quotes) | The review council found IB returned unsorted results (violating the documented contract) and the two providers used different DTE formulas (IB `Math.Ceiling((expiry - now).TotalDays)` vs Yahoo `(expiry.Date - now.Date).Days`) that select different contract sets for the same scope. See `docs/reviews/code.md` (gitignored). |
 
 ## Risks and assumptions
 
@@ -114,7 +115,9 @@ M4:  10 (after 5 and 9)┘
   string, HashSet<string>, HashSet<double>)`.
 - **A8.** Scoping is a filter, not pagination.
 - **A9.** DTE is computed at retrieval time, inclusive on both ends, relative to
-  the current date; injectable clock for tests.
+  the current date; injectable clock for tests. The formula is the shared
+  `ExpiryDays.DaysToExpiry`: calendar-day difference between the current date
+  and the expiry date (0 = expires today; time-of-day ignored).
 
 ### Risks
 
@@ -136,7 +139,7 @@ M4:  10 (after 5 and 9)┘
 | Yahoo Finance | ~1000 contracts (canned JSON) | 4.25 ms | < 50 ms | ✅ Pass |
 | Interactive Brokers | 1000 contracts (fake client) | 1.55 ms | < 50 ms | ✅ Pass |
 
-Both providers complete orchestration (deserialization, scope filtering, mapping) well within the 50 ms budget.
+Both providers complete orchestration (deserialization, scope filtering, mapping) well within the 50 ms budget. Re-verified after the council ordering fix (D13) — the budget tests still pass.
 See `tests/OpenQuant.NET.Tests/Performance/OptionRetrievalBudgetTests.cs`.
 
 ## Open questions
