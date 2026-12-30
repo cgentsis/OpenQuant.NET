@@ -29,6 +29,19 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     private const double MaxDecimalMagnitude = 7.9e28;
 
     /// <summary>
+    /// Default grace period (milliseconds) for contract-details silence completion.
+    /// The request completes after this many milliseconds with no new <c>contractDetails</c>
+    /// callback for the same request identifier.
+    /// </summary>
+    private const int ContractDetailsGraceMs = 1500;
+
+    /// <summary>
+    /// Default timeout (milliseconds) for snapshot market-data completion.
+    /// The request completes after this many milliseconds even if not all fields arrived.
+    /// </summary>
+    private const int SnapshotMarketDataTimeoutMs = 5000;
+
+    /// <summary>
     /// IB error codes that mean the connection is unusable and every pending request must fail.
     /// </summary>
     private static readonly HashSet<int> FatalErrorCodes = new()
@@ -62,6 +75,12 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
     private readonly List<string> _managedAccounts = new();
 
+    private readonly Dictionary<int, OptionParameterState> _optionParameters = new();
+
+    private readonly Dictionary<int, ContractDetailsState> _contractDetails = new();
+
+    private readonly Dictionary<int, MarketDataState> _marketData = new();
+
     private HoldingsState? _holdings;
 
     private OpenOrdersState? _openOrdersState;
@@ -79,6 +98,18 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     private string _primaryAccount = string.Empty;
 
     private string? _lastError;
+
+    /// <summary>
+    /// Gets or sets the configurable grace period (milliseconds) for contract-details
+    /// silence completion. Default is <see cref="ContractDetailsGraceMs"/>.
+    /// </summary>
+    internal int ContractDetailsGraceDurationMs { get; set; } = ContractDetailsGraceMs;
+
+    /// <summary>
+    /// Gets or sets the configurable timeout (milliseconds) for snapshot market-data
+    /// completion. Default is <see cref="SnapshotMarketDataTimeoutMs"/>.
+    /// </summary>
+    internal int SnapshotMarketDataTimeoutDurationMs { get; set; } = SnapshotMarketDataTimeoutMs;
 
     /// <summary>
     /// Gets a task that completes once TWS or IB Gateway has finished initialising the API
@@ -134,6 +165,15 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         Console.Error.WriteLine($"[IB] error id={id} code={errorCode}: {errorMsg}");
 
+        // Error code 2104 means "No contract data" for contractDetails — treat it as
+        // a successful completion with an empty list. This MUST happen before the
+        // IsInformational check because 2104 falls in the 2100-2199 informational range.
+        if (errorCode == 2104 && id > 0)
+        {
+            CompleteContractDetailsEmpty(id);
+            return;
+        }
+
         // IB emits farm/market-data notices with a non-positive id while requests are in flight.
         // Failing those requests would turn healthy queries into spurious errors.
         if (IsInformational(errorCode))
@@ -149,9 +189,12 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             {
                 // Specific request error — fail only the request registered under this id.
                 bool failed = FailAccountSummary(id, exception);
+                failed |= FailOptionParameters(id, exception);
                 failed |= FailTrades(id, exception);
                 failed |= FailExecutions(id, exception);
                 failed |= FailHistoricalData(id, exception);
+                failed |= FailContractDetails(id, exception);
+                failed |= FailSnapshotMarketData(id, exception);
 
                 if (!failed)
                 {
@@ -695,6 +738,126 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         }
     }
 
+    /// <inheritdoc/>
+    public override void securityDefinitionOptionParameter(
+        int reqId,
+        string exchange,
+        int underlyingConId,
+        string tradingClass,
+        string multiplier,
+        HashSet<string> expirations,
+        HashSet<double> strikes)
+    {
+        lock (_lock)
+        {
+            if (!_optionParameters.TryGetValue(reqId, out OptionParameterState? state))
+            {
+                return;
+            }
+
+            state.Parameters.Add(new OptionParameter(
+                exchange,
+                underlyingConId,
+                tradingClass,
+                multiplier,
+                expirations.ToList(),
+                strikes.Select(s => s.ToString(CultureInfo.InvariantCulture)).ToList()));
+
+            if (expirations.Count == 0 && strikes.Count == 0)
+            {
+                _optionParameters.Remove(reqId, out _);
+                state.Completion.TrySetResult(state.Parameters);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void securityDefinitionOptionParameterEnd(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_optionParameters.Remove(reqId, out OptionParameterState? state))
+            {
+                state.Completion.TrySetResult(state.Parameters);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void contractDetails(int reqId, ContractDetails contractDetails)
+    {
+        lock (_lock)
+        {
+            if (!_contractDetails.TryGetValue(reqId, out ContractDetailsState? state))
+            {
+                Console.Error.WriteLine($"[IB] contractDetails for unknown reqId {reqId}.");
+                return;
+            }
+
+            state.Details.Add(contractDetails);
+            ResetContractDetailsGraceTimer(state);
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void contractDetailsEnd(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_contractDetails.Remove(reqId, out ContractDetailsState? state))
+            {
+                CancelContractDetailsGraceTimer(state);
+                state.Completion.TrySetResult(state.Details.AsReadOnly());
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void tickPrice(int tickerId, int field, double price, TickAttrib attribs)
+    {
+        lock (_lock)
+        {
+            if (!_marketData.TryGetValue(tickerId, out MarketDataState? state))
+            {
+                return;
+            }
+
+            switch (field)
+            {
+                case TickType.BID:
+                    state.Bid = price;
+                    break;
+                case TickType.ASK:
+                    state.Ask = price;
+                    break;
+                case TickType.LAST:
+                    state.Last = price;
+                    break;
+            }
+
+            // Complete immediately when all three fields have been received.
+            if (state.Bid is not null && state.Ask is not null && state.Last is not null)
+            {
+                _marketData.Remove(tickerId, out _);
+                state.Completion.TrySetResult(new OptionSnapshot(state.Bid, state.Ask, state.Last));
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void tickSnapshotEnd(int tickerId)
+    {
+        lock (_lock)
+        {
+            if (!_marketData.Remove(tickerId, out MarketDataState? state))
+            {
+                return;
+            }
+
+            state.Completion.TrySetResult(new OptionSnapshot(state.Bid, state.Ask, state.Last));
+        }
+    }
+
     /// <summary>
     /// Registers a pending account summary request.
     /// </summary>
@@ -949,6 +1112,118 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <summary>
+    /// Registers a pending option parameters request.
+    /// </summary>
+    /// <param name="reqId">The request identifier sent to IB (used as the conId key).</param>
+    /// <returns>A task completed by <c>securityDefinitionOptionParameterEnd</c> (or by the empty-collections callback).</returns>
+    internal Task<IReadOnlyList<OptionParameter>> RequestOptionParametersAsync(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_optionParameters.Remove(reqId, out OptionParameterState? existing))
+            {
+                existing.Completion.TrySetException(new InvalidOperationException($"Option parameters request {reqId} is already pending."));
+            }
+
+            var state = new OptionParameterState();
+            _optionParameters[reqId] = state;
+            return state.Completion.Task;
+        }
+    }
+
+    /// <summary>
+    /// Removes a pending option parameters request and cancels its task.
+    /// </summary>
+    /// <param name="reqId">The request identifier to abandon.</param>
+    internal void AbandonOptionParametersRequest(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_optionParameters.Remove(reqId, out OptionParameterState? state))
+            {
+                state.Completion.TrySetCanceled();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Registers a pending contract details request.
+    /// </summary>
+    /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <returns>A task completed by <c>contractDetailsEnd</c>, after the grace period of silence, or on an error callback.</returns>
+    internal Task<IReadOnlyList<ContractDetails>> RequestContractDetailsAsync(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_contractDetails.Remove(reqId, out ContractDetailsState? existing))
+            {
+                existing.Completion.TrySetException(new InvalidOperationException($"Contract details request {reqId} is already pending."));
+            }
+
+            var state = new ContractDetailsState();
+            _contractDetails[reqId] = state;
+            StartContractDetailsGraceTimer(state);
+            return state.Completion.Task;
+        }
+    }
+
+    /// <summary>
+    /// Removes a pending contract details request and cancels its task.
+    /// </summary>
+    /// <param name="reqId">The request identifier to abandon.</param>
+    internal void AbandonContractDetailsRequest(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_contractDetails.Remove(reqId, out ContractDetailsState? state))
+            {
+                CancelContractDetailsGraceTimer(state);
+                state.Completion.TrySetCanceled();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Registers a pending snapshot market-data request.
+    /// </summary>
+    /// <param name="reqId">The request identifier sent to IB (used as the tickerId key).</param>
+    /// <returns>A task completed when all fields arrive, <c>mktDataEnd</c> arrives, or the timeout elapses.</returns>
+    internal Task<OptionSnapshot> RequestSnapshotMktDataAsync(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_marketData.Remove(reqId, out MarketDataState? existing))
+            {
+                existing.Completion.TrySetException(new InvalidOperationException($"Snapshot market data request {reqId} is already pending."));
+            }
+
+            var state = new MarketDataState
+            {
+                TimeoutDurationMs = SnapshotMarketDataTimeoutDurationMs,
+            };
+            _marketData[reqId] = state;
+            StartSnapshotMarketDataTimeout(state);
+            return state.Completion.Task;
+        }
+    }
+
+    /// <summary>
+    /// Removes a pending snapshot market-data request and cancels its task.
+    /// </summary>
+    /// <param name="reqId">The request identifier to abandon.</param>
+    internal void AbandonSnapshotMktDataRequest(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_marketData.Remove(reqId, out MarketDataState? state))
+            {
+                CancelSnapshotMarketDataTimeout(state);
+                state.Completion.TrySetCanceled();
+            }
+        }
+    }
+
+    /// <summary>
     /// Discards commission reports that never matched an execution fill. Used on disposal.
     /// </summary>
     internal void ClearBufferedCommissions()
@@ -1011,7 +1286,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <param name="errorCode">The IB error code.</param>
     /// <returns><c>true</c> when the code only needs to be logged.</returns>
     private static bool IsInformational(int errorCode) =>
-        (errorCode >= 2100 && errorCode < 2200) || errorCode is 10167 or 10168 or 10197;
+        (errorCode >= 2100 && errorCode < 2200) || errorCode is 2104 or 10167 or 10168 or 10197;
 
     /// <summary>
     /// Determines whether a callback belongs to the requested account scope.
@@ -1284,6 +1559,29 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
         _historicalData?.Completion.TrySetException(exception);
         _historicalData = null;
+
+        foreach (OptionParameterState state in _optionParameters.Values)
+        {
+            state.Completion.TrySetException(exception);
+        }
+
+        _optionParameters.Clear();
+
+        foreach (ContractDetailsState state in _contractDetails.Values)
+        {
+            CancelContractDetailsGraceTimer(state);
+            state.Completion.TrySetException(exception);
+        }
+
+        _contractDetails.Clear();
+
+        foreach (MarketDataState state in _marketData.Values)
+        {
+            CancelSnapshotMarketDataTimeout(state);
+            state.Completion.TrySetException(exception);
+        }
+
+        _marketData.Clear();
     }
 
     /// <summary>
@@ -1365,6 +1663,172 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         _historicalData = null;
         state.Completion.TrySetException(new InvalidOperationException(detail));
+    }
+
+    /// <summary>
+    /// Fails a pending option parameters request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="exception">The exception to surface.</param>
+    /// <returns><c>true</c> when a request was failed.</returns>
+    private bool FailOptionParameters(int reqId, Exception exception)
+    {
+        if (!_optionParameters.Remove(reqId, out OptionParameterState? state))
+        {
+            return false;
+        }
+
+        state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
+    /// Completes a contract-details request with an empty list when error 2104 arrives.
+    /// Acquires <see cref="_lock"/> itself; callers must not hold it.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    private void CompleteContractDetailsEmpty(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_contractDetails.Remove(reqId, out ContractDetailsState? state))
+            {
+                CancelContractDetailsGraceTimer(state);
+                state.Completion.TrySetResult(Array.Empty<ContractDetails>());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fails a pending contract-details request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="exception">The exception to surface.</param>
+    /// <returns><c>true</c> when a request was failed.</returns>
+    private bool FailContractDetails(int reqId, Exception exception)
+    {
+        if (!_contractDetails.Remove(reqId, out ContractDetailsState? state))
+        {
+            return false;
+        }
+
+        CancelContractDetailsGraceTimer(state);
+        state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
+    /// Fails a pending snapshot market-data request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="exception">The exception to surface.</param>
+    /// <returns><c>true</c> when a request was failed.</returns>
+    private bool FailSnapshotMarketData(int reqId, Exception exception)
+    {
+        if (!_marketData.Remove(reqId, out MarketDataState? state))
+        {
+            return false;
+        }
+
+        CancelSnapshotMarketDataTimeout(state);
+        state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
+    /// Starts (or restarts) the silence grace timer for a contract-details request.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending contract-details state.</param>
+    private static void StartContractDetailsGraceTimer(ContractDetailsState state)
+    {
+        state.Timer = new Timer(
+            static state =>
+            {
+                var s = (ContractDetailsState)state!;
+                lock (s.Lock)
+                {
+                    if (s.Timer is not null && !s.Completion.Task.IsCompleted)
+                    {
+                        s.Timer.Dispose();
+                        s.Timer = null;
+                        s.Completion.TrySetResult(s.Details.AsReadOnly());
+                    }
+                }
+            },
+            state,
+            state.GraceDurationMs,
+            Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// Resets the grace timer so it fires again after the configured duration.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending contract-details state.</param>
+    private static void ResetContractDetailsGraceTimer(ContractDetailsState state)
+    {
+        lock (state.Lock)
+        {
+            if (state.Timer is not null)
+            {
+                state.Timer.Change(state.GraceDurationMs, Timeout.Infinite);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Cancels the grace timer for a contract-details request.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending contract-details state.</param>
+    private static void CancelContractDetailsGraceTimer(ContractDetailsState state)
+    {
+        lock (state.Lock)
+        {
+            state.Timer?.Dispose();
+            state.Timer = null;
+        }
+    }
+
+    /// <summary>
+    /// Starts the timeout timer for a snapshot market-data request.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending snapshot market-data state.</param>
+    private static void StartSnapshotMarketDataTimeout(MarketDataState state)
+    {
+        state.Timer = new Timer(
+            static state =>
+            {
+                var s = (MarketDataState)state!;
+                lock (s.Lock)
+                {
+                    if (s.Timer is not null && !s.Completion.Task.IsCompleted)
+                    {
+                        s.Timer.Dispose();
+                        s.Timer = null;
+                        s.Completion.TrySetResult(new OptionSnapshot(s.Bid, s.Ask, s.Last));
+                    }
+                }
+            },
+            state,
+            state.TimeoutDurationMs,
+            Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// Cancels the timeout timer for a snapshot market-data request.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="state">The pending snapshot market-data state.</param>
+    private static void CancelSnapshotMarketDataTimeout(MarketDataState state)
+    {
+        lock (state.Lock)
+        {
+            state.Timer?.Dispose();
+            state.Timer = null;
+        }
     }
 
     /// <summary>
@@ -1536,5 +2000,97 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         public TaskCompletionSource<IReadOnlyList<Candle>> Completion { get; }
 
         public List<Candle> Bars { get; } = new();
+    }
+
+    /// <summary>
+    /// Mutable state for a single option parameters request.
+    /// </summary>
+    private sealed class OptionParameterState
+    {
+        public OptionParameterState()
+        {
+            Completion = new TaskCompletionSource<IReadOnlyList<OptionParameter>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public TaskCompletionSource<IReadOnlyList<OptionParameter>> Completion { get; }
+
+        public List<OptionParameter> Parameters { get; } = new();
+    }
+
+    /// <summary>
+    /// Mutable state for a single contract-details request.
+    /// </summary>
+    private sealed class ContractDetailsState
+    {
+        public ContractDetailsState()
+        {
+            Completion = new TaskCompletionSource<IReadOnlyList<ContractDetails>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Lock = new();
+            GraceDurationMs = 1500;
+        }
+
+        public TaskCompletionSource<IReadOnlyList<ContractDetails>> Completion { get; }
+
+        public List<ContractDetails> Details { get; } = new();
+
+        /// <summary>
+        /// Gets or sets the configured grace duration in milliseconds.
+        /// </summary>
+        public int GraceDurationMs { get; set; }
+
+        /// <summary>
+        /// Gets the synchronization lock for timer access.
+        /// </summary>
+        public Lock Lock { get; }
+
+        /// <summary>
+        /// Gets or sets the silence grace timer.
+        /// </summary>
+        public Timer? Timer { get; set; }
+    }
+
+    /// <summary>
+    /// Mutable state for a single snapshot market-data request.
+    /// </summary>
+    private sealed class MarketDataState
+    {
+        public MarketDataState()
+        {
+            Completion = new TaskCompletionSource<OptionSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Lock = new();
+            TimeoutDurationMs = 5000;
+        }
+
+        public TaskCompletionSource<OptionSnapshot> Completion { get; }
+
+        /// <summary>
+        /// Gets or sets the latest bid price, or <c>null</c> if not yet received.
+        /// </summary>
+        public double? Bid { get; set; }
+
+        /// <summary>
+        /// Gets or sets the latest ask price, or <c>null</c> if not yet received.
+        /// </summary>
+        public double? Ask { get; set; }
+
+        /// <summary>
+        /// Gets or sets the latest last/trade price, or <c>null</c> if not yet received.
+        /// </summary>
+        public double? Last { get; set; }
+
+        /// <summary>
+        /// Gets or sets the configured timeout duration in milliseconds.
+        /// </summary>
+        public int TimeoutDurationMs { get; set; }
+
+        /// <summary>
+        /// Gets the synchronization lock for timer access.
+        /// </summary>
+        public Lock Lock { get; }
+
+        /// <summary>
+        /// Gets or sets the snapshot timeout timer.
+        /// </summary>
+        public Timer? Timer { get; set; }
     }
 }

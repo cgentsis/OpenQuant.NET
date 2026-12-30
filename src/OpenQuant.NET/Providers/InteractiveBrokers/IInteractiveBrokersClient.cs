@@ -121,4 +121,30 @@ public interface IInteractiveBrokersClient
             DateTimeOffset from,
             DateTimeOffset to,
             CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieves option premium prices for the specified underlying symbol.
+    ///
+    /// The method enumerates option contracts via the IB API, applies the optional
+    /// <paramref name="scope"/> filter (DTE window, strike range, right), requests
+    /// market-data snapshots for each in-scope contract, and returns the results as
+    /// <see cref="OptionQuote"/> records.
+    ///
+    /// If a snapshot request fails for an individual contract, that contract is
+    /// silently skipped (the failure is logged to the console) rather than failing
+    /// the entire call.
+    /// </summary>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <param name="symbol">The underlying ticker symbol (e.g. "AAPL").</param>
+    /// <param name="scope">Optional scope filter for DTE, strike range, and option side.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>Read‑only list of option quotes, or an empty list when no contracts match.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="symbol"/> is null or empty.
+    /// </exception>
+    Task<IReadOnlyList<OptionQuote>> GetOptionPricesAsync(
+        IbConnectionInfo connectionInfo,
+        string symbol,
+        OptionScope? scope,
+        CancellationToken cancellationToken = default);
 }
