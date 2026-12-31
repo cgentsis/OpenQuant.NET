@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using IBApi;
@@ -42,7 +43,7 @@ public class EWrapperImplTests
 
         wrapper.error(1, 200, "no security definition");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => first.WaitAsync(TestTimeout));
 
         wrapper.accountSummary(2, "DU1", AccountSummaryTags.NetLiquidation, "1", "USD");
         wrapper.accountSummaryEnd(2);
@@ -78,8 +79,8 @@ public class EWrapperImplTests
 
         wrapper.error(-1, 504, "Not connected");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => trades.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => summary.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => trades.WaitAsync(TestTimeout));
         Assert.NotNull(wrapper.LastError);
         Assert.Contains("Not connected", wrapper.LastError, StringComparison.Ordinal);
     }
@@ -474,11 +475,11 @@ public class EWrapperImplTests
 
         wrapper.error(-1, 504, "Not connected");
 
-        InvalidOperationException summaryEx =
-            await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
+        IbApiErrorException summaryEx =
+            await Assert.ThrowsAsync<IbApiErrorException>(() => summary.WaitAsync(TestTimeout));
         Assert.Contains("504", summaryEx.Message);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => apiReady.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => apiReady.WaitAsync(TestTimeout));
         Assert.NotNull(wrapper.LastError);
         Assert.Contains("504", wrapper.LastError);
     }
@@ -532,7 +533,7 @@ public class EWrapperImplTests
         // errorCode 200 = "no security definition found" — not in the informational or fatal sets.
         wrapper.error(200, 200, "no security definition found");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => first.WaitAsync(TestTimeout));
 
         // Second should be unaffected.
         wrapper.accountSummary(201, "DU1", AccountSummaryTags.NetLiquidation, "100", "USD");
@@ -968,7 +969,7 @@ public class EWrapperImplTests
 
         wrapper.error(300, 200, "invalid execution filter");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
     }
 
     [Fact]
@@ -1287,6 +1288,955 @@ public class EWrapperImplTests
         decimal cashBalance = AccountSummaryParser.RequireCashBalance(data);
 
         Assert.Equal(14500m, cashBalance);
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_CompletesWithEndTrue()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(500);
+
+        wrapper.securityDefinitionOptionParameter(
+            500,
+            "AMEX",
+            654321,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115", "20270219" },
+            new HashSet<double> { 4500, 4600, 4700 });
+        wrapper.securityDefinitionOptionParameter(
+            500,
+            "NYSE",
+            654321,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270319" },
+            new HashSet<double> { 4800, 4900 });
+
+        // The empty-collections sentinel signals completion without adding a spurious parameter.
+        wrapper.securityDefinitionOptionParameter(500, "CBOE", 654321, "ESP", "100", new HashSet<string>(), new HashSet<double>());
+
+        IReadOnlyList<OptionParameter> parameters = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(2, parameters.Count);
+
+        OptionParameter first = parameters[0];
+        Assert.Equal("AMEX", first.exchange);
+        Assert.Equal(654321, first.underlyingConId);
+        Assert.Equal("ESP", first.tradingClass);
+        Assert.Equal("100", first.multiplier);
+        Assert.Equal(2, first.expirations.Count);
+        Assert.Equal("20270115", first.expirations[0]);
+        Assert.Equal(3, first.strikes.Count);
+        Assert.Equal("4500", first.strikes[0]);
+        Assert.Equal("4600", first.strikes[1]);
+        Assert.Equal("4700", first.strikes[2]);
+
+        OptionParameter second = parameters[1];
+        Assert.Equal("NYSE", second.exchange);
+        Assert.Single(second.expirations);
+        Assert.Equal(2, second.strikes.Count);
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_CompletesWithSecurityDefinitionOptionParameterEnd()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(510);
+
+        wrapper.securityDefinitionOptionParameter(
+            510,
+            "AMEX",
+            654321,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 4500, 4600 });
+
+        // The deterministic end callback completes the request — no empty-collections callback needed.
+        wrapper.securityDefinitionOptionParameterEnd(510);
+
+        IReadOnlyList<OptionParameter> parameters = await task.WaitAsync(TestTimeout);
+
+        Assert.Single(parameters);
+        Assert.Equal("AMEX", parameters[0].exchange);
+        Assert.Single(parameters[0].expirations);
+        Assert.Equal(2, parameters[0].strikes.Count);
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_EndWithoutCallback_CompletesWithEmptyList()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(520);
+
+        // No parameter callback at all — the end callback still completes with an empty list.
+        wrapper.securityDefinitionOptionParameterEnd(520);
+
+        IReadOnlyList<OptionParameter> parameters = await task.WaitAsync(TestTimeout);
+
+        Assert.Empty(parameters);
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_AbandonCancelsTask()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(510);
+
+        wrapper.AbandonOptionParametersRequest(510);
+
+        wrapper.securityDefinitionOptionParameter(
+            510,
+            "AMEX",
+            111,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 100 });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_DuplicateRequest_FailsFirst()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> first = wrapper.RequestOptionParametersAsync(520);
+        Task<IReadOnlyList<OptionParameter>> second = wrapper.RequestOptionParametersAsync(520);
+
+        InvalidOperationException firstException = await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        Assert.Contains("already pending", firstException.Message);
+
+        wrapper.securityDefinitionOptionParameter(
+            520,
+            "AMEX",
+            222,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 100 });
+        wrapper.securityDefinitionOptionParameter(520, "NYSE", 222, "ESP", "100", new HashSet<string>(), new HashSet<double>());
+
+        IReadOnlyList<OptionParameter> result = await second.WaitAsync(TestTimeout);
+        Assert.Single(result);
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_ErrorFailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(530);
+
+        wrapper.error(530, 210, "No options available");
+
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_LateCallbackAfterCompletion_Ignores()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(540);
+
+        wrapper.securityDefinitionOptionParameter(
+            540,
+            "AMEX",
+            333,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 100 });
+        wrapper.securityDefinitionOptionParameter(
+            540,
+            "AMEX",
+            333,
+            "ESP",
+            "100",
+            new HashSet<string>(),
+            new HashSet<double>());
+
+        IReadOnlyList<OptionParameter> result = await task.WaitAsync(TestTimeout);
+        Assert.Single(result);
+
+        // Late callback should be silently ignored because the request is already removed.
+        wrapper.securityDefinitionOptionParameter(
+            540,
+            "NYSE",
+            333,
+            "ESP",
+            "100",
+            new HashSet<string>(),
+            new HashSet<double>());
+
+        // Result should still be the single parameter, not duplicated.
+        Assert.Single(result);
+    }
+
+    [Fact]
+    public async Task RequestOptionParametersAsync_UnknownReqId_IgnoresCallback()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Fire an unknown reqId callback — should be silently ignored.
+        wrapper.securityDefinitionOptionParameter(
+            9999,
+            "AMEX",
+            111,
+            "ESP",
+            "100",
+            new HashSet<string>(),
+            new HashSet<double>());
+
+        // Issue a real request with a known reqId and verify it completes correctly.
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(100);
+
+        wrapper.securityDefinitionOptionParameter(
+            100,
+            "AMEX",
+            654321,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 4500, 4600 });
+        wrapper.securityDefinitionOptionParameterEnd(100);
+
+        IReadOnlyList<OptionParameter> parameters = await task.WaitAsync(TestTimeout);
+
+        Assert.Single(parameters);
+        Assert.Equal("AMEX", parameters[0].exchange);
+        Assert.Single(parameters[0].expirations);
+        Assert.Equal("20270115", parameters[0].expirations[0]);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_CompletesAfterGraceTimer()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 50;
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(600);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract
+            {
+                Symbol = "AAPL",
+                SecType = "STK",
+                Currency = "USD",
+            },
+        };
+
+        // Simulate a few contractDetails callbacks before the grace timer fires.
+        wrapper.contractDetails(600, contract);
+        wrapper.contractDetails(600, contract);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(2, details.Count);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_GraceTimerCompletesWithEmptyList()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Override grace to a very short duration so the test completes quickly.
+        wrapper.ContractDetailsGraceDurationMs = 50;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(610);
+
+        // No contractDetails callbacks arrive — grace timer should fire with an empty list.
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+
+        Assert.Empty(details);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_Error200FailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Error 200 ("No security definition has been found") is a request failure and carries its error code.
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(620);
+
+        wrapper.error(620, 200, "No security definition has been found for the request");
+
+        var ex = await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+
+        Assert.Equal(200, ex.ErrorCode);
+        Assert.Contains("IB error 200", ex.Message);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_Error2104WithPositiveId_IgnoresInformationalNotice()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(630);
+
+        // 2104 is "Market data farm connection is OK" — informational, must NOT complete or fault the request.
+        wrapper.error(630, 2104, "Market data farm connection is OK");
+
+        Assert.False(task.IsCompleted);
+
+        wrapper.contractDetails(630, new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD" },
+        });
+        wrapper.contractDetailsEnd(630);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        Assert.Single(details);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_CompletesWithContractDetailsEndWithoutWaitingForGrace()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Grace is set far into the future — completion must come from contractDetailsEnd, not the grace timer.
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(635);
+
+        var detail = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD" },
+        };
+        wrapper.contractDetails(635, detail);
+
+        var stopwatch = Stopwatch.StartNew();
+        wrapper.contractDetailsEnd(635);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        stopwatch.Stop();
+
+        Assert.Single(details);
+        Assert.Equal("AAPL", details[0].Contract.Symbol);
+
+        // The request must complete promptly, not after the 30 s grace period.
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"contractDetailsEnd should complete the request immediately, but it took {stopwatch.Elapsed.TotalSeconds:F1} s");
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_ContractDetailsEndWithoutDetails_CompletesWithEmptyList()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(636);
+
+        // No contractDetails callback at all — the end callback completes with an empty list.
+        wrapper.contractDetailsEnd(636);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+
+        Assert.Empty(details);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_ContractDetailsEndAfterGraceCompletion_IgnoresCallback()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 50;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(637);
+
+        var detail = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
+        };
+        wrapper.contractDetails(637, detail);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        Assert.Single(details);
+
+        // A late contractDetailsEnd after the state was already removed should be silently ignored.
+        wrapper.contractDetailsEnd(637);
+
+        Assert.Single(details);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_NormalErrorFailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(640);
+
+        wrapper.error(640, 1102, "Disk overflow error");
+
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_AbandonCancelsTask()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(650);
+
+        wrapper.AbandonContractDetailsRequest(650);
+
+        wrapper.contractDetails(650, new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_DuplicateRequest_FailsFirst()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
+        };
+
+        Task<IReadOnlyList<ContractDetails>> first = wrapper.RequestContractDetailsAsync(660);
+        Task<IReadOnlyList<ContractDetails>> second = wrapper.RequestContractDetailsAsync(660);
+
+        InvalidOperationException firstException = await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        Assert.Contains("already pending", firstException.Message);
+
+        wrapper.contractDetails(660, contract);
+        wrapper.contractDetails(660, contract);
+        wrapper.contractDetailsEnd(660);
+
+        IReadOnlyList<ContractDetails> result = await second.WaitAsync(TestTimeout);
+        Assert.Equal(2, result.Count);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_LateCallbackAfterAbandon_Ignores()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(670);
+        wrapper.AbandonContractDetailsRequest(670);
+
+        // Callback after abandon should be silently ignored.
+        wrapper.contractDetails(670, new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
+        });
+
+        // Task should be completed (canceled) after abandon.
+        Assert.True(task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_UnknownReqId_IgnoresCallback()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Fire an unknown reqId callback — should be silently ignored.
+        wrapper.contractDetails(9999, new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
+        });
+
+        // Issue a real request with a known reqId and verify it completes correctly.
+        wrapper.ContractDetailsGraceDurationMs = 50;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(100);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract
+            {
+                Symbol = "AAPL",
+                SecType = "STK",
+                Currency = "USD",
+            },
+        };
+
+        wrapper.contractDetails(100, contract);
+        wrapper.contractDetailsEnd(100);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+
+        Assert.Single(details);
+        Assert.Equal("AAPL", details[0].Contract.Symbol);
+        Assert.Equal("STK", details[0].Contract.SecType);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_GraceTimerResetsOnEachCallback()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Set grace to 200ms — long enough that we can send multiple callbacks before it fires.
+        wrapper.ContractDetailsGraceDurationMs = 200;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(680);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
+        };
+
+        // Send callbacks at intervals shorter than grace — timer should keep resetting.
+        wrapper.contractDetails(680, contract);
+        await Task.Delay(50);
+        wrapper.contractDetails(680, contract);
+        await Task.Delay(50);
+        wrapper.contractDetails(680, contract);
+        await Task.Delay(50);
+        wrapper.contractDetails(680, contract);
+
+        // Now stop sending — grace timer should fire.
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(4, details.Count);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_CompletesWhenAllFieldsArrive()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(700);
+
+        // Fields can arrive in any order.
+        wrapper.tickPrice(700, TickType.LAST, 175.50, new TickAttrib());
+        wrapper.tickPrice(700, TickType.BID, 175.40, new TickAttrib());
+        wrapper.tickPrice(700, TickType.ASK, 175.60, new TickAttrib());
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(175.40, snapshot.bid);
+        Assert.Equal(175.60, snapshot.ask);
+        Assert.Equal(175.50, snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_CompletesOnTickSnapshotEnd()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(710);
+
+        // Only bid arrives — tickSnapshotEnd should complete with whatever we have.
+        wrapper.tickPrice(710, TickType.BID, 100.0, new TickAttrib());
+        wrapper.tickSnapshotEnd(710);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(100.0, snapshot.bid);
+        Assert.Null(snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_TimeoutCompletesWithPartialData()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Override timeout to a very short duration.
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 50;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(720);
+
+        // Only LAST arrives — timeout should fire before BID/ASK.
+        wrapper.tickPrice(720, TickType.LAST, 250.0, new TickAttrib());
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Null(snapshot.bid);
+        Assert.Null(snapshot.ask);
+        Assert.Equal(250.0, snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_TimeoutCompletesWithNoData()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 50;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(730);
+
+        // No tickPrice callbacks at all — timeout should fire with all nulls.
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Null(snapshot.bid);
+        Assert.Null(snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_AbandonCancelsTask()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(740);
+
+        wrapper.AbandonSnapshotMktDataRequest(740);
+
+        wrapper.tickPrice(740, TickType.BID, 100.0, new TickAttrib());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_DuplicateRequest_FailsFirst()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> first = wrapper.RequestSnapshotMktDataAsync(750);
+        Task<OptionSnapshot> second = wrapper.RequestSnapshotMktDataAsync(750);
+
+        InvalidOperationException firstException = await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        Assert.Contains("already pending", firstException.Message);
+
+        wrapper.tickPrice(750, TickType.BID, 50.0, new TickAttrib());
+        wrapper.tickPrice(750, TickType.ASK, 51.0, new TickAttrib());
+        wrapper.tickPrice(750, TickType.LAST, 50.5, new TickAttrib());
+
+        OptionSnapshot result = await second.WaitAsync(TestTimeout);
+        Assert.Equal(50.0, result.bid);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_ErrorFailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(760);
+
+        wrapper.error(760, 312, "Snapshot error");
+
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_UnknownTickerId_IgnoresCallback()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Fire callbacks for an unknown tickerId — should be silently ignored.
+        wrapper.tickPrice(9999, TickType.BID, 100.0, new TickAttrib());
+        wrapper.tickSnapshotEnd(9999);
+
+        // Issue a real request with a known reqId and verify it completes correctly.
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(100);
+
+        wrapper.tickPrice(100, TickType.BID, 175.40, new TickAttrib());
+        wrapper.tickPrice(100, TickType.ASK, 175.60, new TickAttrib());
+        wrapper.tickPrice(100, TickType.LAST, 175.50, new TickAttrib());
+        wrapper.tickSnapshotEnd(100);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(175.40, snapshot.bid);
+        Assert.Equal(175.60, snapshot.ask);
+        Assert.Equal(175.50, snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_TickSnapshotEndWithoutRemove_Ignores()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(770);
+
+        // Complete via all three tickPrice fields — the state is removed from the dictionary.
+        wrapper.tickPrice(770, TickType.BID, 10.0, new TickAttrib());
+        wrapper.tickPrice(770, TickType.ASK, 11.0, new TickAttrib());
+        wrapper.tickPrice(770, TickType.LAST, 10.5, new TickAttrib());
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(10.0, snapshot.bid);
+
+        // tickSnapshotEnd after the state was already removed should be silently ignored.
+        wrapper.tickSnapshotEnd(770);
+
+        // Result should still be the original snapshot, not re-completed.
+        Assert.Equal(10.5, snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_TickPriceFieldIgnored()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(780);
+
+        // Only BID, ASK, and LAST are tracked — other tick types are ignored.
+        wrapper.tickPrice(780, TickType.BID, 200.0, new TickAttrib());
+        wrapper.tickPrice(780, TickType.ASK, 201.0, new TickAttrib());
+
+        // This tick type is NOT tracked by our implementation.
+        wrapper.tickPrice(780, TickType.OPEN, 200.5, new TickAttrib());
+
+        wrapper.tickSnapshotEnd(780);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(200.0, snapshot.bid);
+        Assert.Equal(201.0, snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task FailAllPending_FailsOptionParametersRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(800);
+
+        wrapper.FailAllPending(new IOException("connection lost"));
+
+        await Assert.ThrowsAsync<IOException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task FailAllPending_FailsContractDetailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(810);
+
+        wrapper.FailAllPending(new IOException("connection lost"));
+
+        await Assert.ThrowsAsync<IOException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task FailAllPending_FailsSnapshotMarketDataRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(820);
+
+        wrapper.FailAllPending(new IOException("connection lost"));
+
+        await Assert.ThrowsAsync<IOException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task FailAllPending_FailsAllNewRequestsTogether()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 30000;
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<IReadOnlyList<OptionParameter>> optionParams = wrapper.RequestOptionParametersAsync(830);
+        Task<IReadOnlyList<ContractDetails>> contractDetails = wrapper.RequestContractDetailsAsync(831);
+        Task<OptionSnapshot> snapshot = wrapper.RequestSnapshotMktDataAsync(832);
+
+        wrapper.FailAllPending(new IOException("connection lost"));
+
+        await Assert.ThrowsAsync<IOException>(() => optionParams.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IOException>(() => contractDetails.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IOException>(() => snapshot.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_GraceDurationOverride_IsHonoured()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 50;
+
+        var stopwatch = Stopwatch.StartNew();
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(900);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "TEST", SecType = "STK", Currency = "USD" },
+        };
+        wrapper.contractDetails(900, contract);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        stopwatch.Stop();
+
+        Assert.Single(details);
+        Assert.True(stopwatch.ElapsedMilliseconds < 1200, $"Grace timer took {stopwatch.ElapsedMilliseconds} ms, expected ~50 ms");
+        Assert.IsNotType<List<ContractDetails>>(details);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_LateCallbackAfterGraceCompletion_DoesNotMutateResult()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 50;
+
+        var detail1 = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "FIRST", SecType = "STK", Currency = "USD" },
+        };
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(901);
+        wrapper.contractDetails(901, detail1);
+
+        IReadOnlyList<ContractDetails> result = await task.WaitAsync(TestTimeout);
+
+        var detail2 = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "LATE", SecType = "STK", Currency = "USD" },
+        };
+
+        // A late callback on the same reqId (after the grace timer already completed the request)
+        // should be silently ignored because the state was already removed.
+        wrapper.contractDetails(901, detail2);
+
+        Assert.Single(result);
+        Assert.Equal("FIRST", result[0].Contract.Symbol);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_ConcurrentCallbacksAndGraceTimer_AreThreadSafe()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 100;
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(910);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "CONC", SecType = "STK", Currency = "USD" },
+        };
+
+        // Send multiple callbacks from the same thread — all should be captured.
+        wrapper.contractDetails(910, contract);
+        wrapper.contractDetails(910, contract);
+        wrapper.contractDetails(910, contract);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        Assert.Equal(3, details.Count);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_AllNullPrices_CompletesWithNullSnapshotFields()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 50;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(920);
+
+        // No tickPrice callbacks — timeout fires with all-null snapshot.
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Null(snapshot.bid);
+        Assert.Null(snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_PartialPrices_CompletesWithMixedValues()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 50;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(930);
+
+        wrapper.tickPrice(930, TickType.BID, 10.0, new TickAttrib());
+
+        // No ASK or LAST arrives — snapshot completes with partial data.
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(10.0, snapshot.bid);
+        Assert.Null(snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_DelayedTicksAndNegativeSentinels_AreMappedCorrectly()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(980);
+
+        // -1 sentinel for delayed last must be ignored (not stored as a price).
+        wrapper.tickPrice(980, TickType.DELAYED_BID, 5.1, new TickAttrib());
+        wrapper.tickPrice(980, TickType.DELAYED_ASK, 5.4, new TickAttrib());
+        wrapper.tickPrice(980, TickType.DELAYED_LAST, -1, new TickAttrib());
+
+        wrapper.tickSnapshotEnd(980);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(5.1, snapshot.bid);
+        Assert.Equal(5.4, snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_Error10091_IsInformationalAndDoesNotFaultSnapshot()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(981);
+
+        wrapper.error(981, 10091, "Part of requested market data requires additional subscription for API. Delayed market data is available.");
+        Assert.False(task.IsCompleted);
+
+        wrapper.tickPrice(981, TickType.DELAYED_BID, 4.5, new TickAttrib());
+        wrapper.tickPrice(981, TickType.DELAYED_ASK, 4.7, new TickAttrib());
+        wrapper.tickPrice(981, TickType.DELAYED_LAST, 4.6, new TickAttrib());
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(4.5, snapshot.bid);
+        Assert.Equal(4.7, snapshot.ask);
+        Assert.Equal(4.6, snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_DefaultGrace_DoesNotTruncateMultiBatchStream()
+    {
+        var wrapper = new EWrapperImpl();
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(950);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD" },
+        };
+        wrapper.contractDetails(950, contract);
+
+        // A short pause between batches must NOT complete the request via silence grace.
+        await Task.Delay(250);
+        Assert.False(task.IsCompleted);
+
+        wrapper.contractDetails(950, contract);
+        wrapper.contractDetailsEnd(950);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        Assert.Equal(2, details.Count);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_Error354_IsInformationalAndDelayedTicksStillComplete()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(982);
+
+        wrapper.error(982, 354, "The required market data packages are not subscribed. Delayed market data is available.");
+        wrapper.error(982, 10091, "Part of requested market data requires additional subscription. Delayed market data is available.");
+        Assert.False(task.IsCompleted);
+
+        wrapper.tickPrice(982, TickType.DELAYED_BID, 68.65, new TickAttrib());
+        wrapper.tickPrice(982, TickType.DELAYED_ASK, 72.65, new TickAttrib());
+        wrapper.tickSnapshotEnd(982);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(68.65, snapshot.bid);
+        Assert.Equal(72.65, snapshot.ask);
+        Assert.Null(snapshot.last);
     }
 
     private static Execution CreateExecution(string execId, string account, string time = "20240101 09:30:00") =>

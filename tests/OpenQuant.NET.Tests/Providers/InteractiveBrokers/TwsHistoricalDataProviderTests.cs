@@ -113,6 +113,9 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
 
             public Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(IbConnectionInfo connectionInfo, Contract contract, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken = default) =>
                 Task.FromResult(_candles);
+
+            public Task<IReadOnlyList<OptionQuote>> GetOptionPricesAsync(IbConnectionInfo connectionInfo, string symbol, OptionScope? scope, CancellationToken cancellationToken = default) =>
+                Task.FromResult<IReadOnlyList<OptionQuote>>([]);
         }
     }
 }

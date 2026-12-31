@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenQuant.Models;
 using OpenQuant.Providers.InteractiveBrokers;
 using Xunit;
 
@@ -24,10 +25,15 @@ public sealed class IbIntegrationFixture : IAsyncLifetime
     public const string CollectionName = "InteractiveBrokers";
 
     private InteractiveBrokersClient? _client;
+    private InteractiveBrokersProvider? _provider;
 
     /// <summary>Gets the connected client shared by the tests.</summary>
     public InteractiveBrokersClient Client =>
         _client ?? throw new InvalidOperationException("The Interactive Brokers integration fixture is not initialized.");
+
+    /// <summary>Gets the provider shared by the tests.</summary>
+    public InteractiveBrokersProvider Provider =>
+        _provider ?? throw new InvalidOperationException("The Interactive Brokers integration fixture is not initialized.");
 
     /// <summary>Gets the configuration that enabled the tests.</summary>
     internal IbIntegrationConfig Config { get; private set; } = null!;
@@ -58,11 +64,31 @@ public sealed class IbIntegrationFixture : IAsyncLifetime
             client.Dispose();
             throw;
         }
+
+        // Create the owning-ctor provider on a ClientId no test uses (live tests use +1 and +2).
+        var providerConnection = Config.ToConnectionInfo() with { ClientId = Config.ClientId + 5 };
+
+        var provider = new InteractiveBrokersProvider(providerConnection);
+        _provider = provider;
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(Config.RequestTimeout);
+            await provider.GetAccountSummaryAsync(providerConnection, timeout.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            _provider = null;
+            provider.Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc/>
     public Task DisposeAsync()
     {
+        _provider?.Dispose();
+        _provider = null;
         _client?.Dispose();
         _client = null;
         return Task.CompletedTask;

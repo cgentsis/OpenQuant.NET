@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using IBApi;
+using OpenQuant.Infrastructure;
 using OpenQuant.Models;
 
 namespace OpenQuant.Providers.InteractiveBrokers;
@@ -14,7 +15,7 @@ namespace OpenQuant.Providers.InteractiveBrokers;
 /// OpenTws.IbApi library. It translates the callback‑based IB API into task‑based
 /// async methods. The client maintains a single socket connection per instance.
 /// </summary>
-public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
+public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
 {
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ConnectPollInterval = TimeSpan.FromMilliseconds(50);
@@ -22,16 +23,18 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
 
     private readonly EClientSocket _socket;
     private readonly EWrapperImpl _wrapper;
-    private readonly EReaderMonitorSignal _signal;
+    private readonly EReaderMonitorSignal _runSignal;
     private readonly SemaphoreSlim _connectionGate = new(1, 1);
     private readonly SemaphoreSlim _holdingsGate = new(1, 1);
     private readonly SemaphoreSlim _openOrdersGate = new(1, 1);
+    private readonly SemaphoreSlim _contractDetailsPacingGate = new(1, 1);
     private readonly Lock _writeLock = new();
     private readonly TimeSpan _connectTimeout;
 
     private volatile EReader? _reader;
     private Thread? _readerThread;
     private int _nextReqId;
+    private long _lastContractDetailsStartTicks;
     private volatile bool _disposed;
 
     /// <summary>
@@ -52,12 +55,57 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(connectTimeout, TimeSpan.Zero);
 
         _wrapper = new EWrapperImpl();
-        _signal = new EReaderMonitorSignal();
-        _socket = new EClientSocket(_wrapper, _signal);
+        _runSignal = new EReaderMonitorSignal();
+
+        // Socket handshake gets its own signal (used only by sync eConnect's internal loop);
+        // RunReader and our EReader use _runSignal so they never steal handshake signals.
+        _socket = new EClientSocket(_wrapper, new EReaderMonitorSignal());
         _connectTimeout = connectTimeout;
         _readerThread = new Thread(RunReader) { IsBackground = true, Name = "IB-Reader" };
         _readerThread.Start();
     }
+
+    /// <summary>
+    /// Gets or sets the optional TWS market-data type (e.g. <c>1</c> live, <c>3</c> delayed, <c>4</c> delayed-frozen)
+    /// applied via <c>reqMarketDataType</c> before option snapshot requests. <c>null</c> (default) leaves TWS's
+    /// default market-data type unchanged. Set to <c>4</c> when real-time options data is not subscribed.
+    /// </summary>
+    public int? OptionSnapshotMarketDataType { get; set; }
+
+    /// <summary>
+    /// Gets or sets the function used to obtain the current UTC time.
+    /// Defaults to <see cref="DateTime.UtcNow"/>. Intended for tests.
+    /// </summary>
+    internal Func<DateTime> Now { get; set; } = static () => DateTime.UtcNow;
+
+    /// <summary>
+    /// Gets or sets the maximum number of concurrent snapshot requests.
+    /// Defaults to <c>8</c>. Intended for tests.
+    /// </summary>
+    internal int MaxConcurrentSnapshots { get; set; } = 8;
+
+    /// <summary>
+    /// Gets or sets the snapshot market-data timeout in milliseconds forwarded to the wrapper.
+    /// Defaults to the wrapper's default (5000 ms). Intended for tests.
+    /// </summary>
+    internal int SnapshotTimeoutMs
+    {
+        get => _wrapper.SnapshotMarketDataTimeoutDurationMs;
+        set => _wrapper.SnapshotMarketDataTimeoutDurationMs = value;
+    }
+
+    /// <summary>
+    /// Gets or sets the minimum interval between consecutive <c>reqContractDetails</c> request start times.
+    /// Defaults to 1100 ms — TWS silently drops bursting contract-detail requests under a soft pacing penalty.
+    /// Tests override <c>RequestOptionContractDetailsAsync</c> so unit tests are unaffected by this delay.
+    /// </summary>
+    internal TimeSpan ContractDetailsMinInterval { get; set; } = TimeSpan.FromMilliseconds(1100);
+
+    /// <summary>
+    /// Gets or sets the retry options used for transient failures in
+    /// <see cref="GetOptionPricesAsync"/>. Intended for tests.
+    /// </summary>
+    internal RetryOptions RetryOptions { get; set; } = new();
 
     /// <inheritdoc/>
     public async Task<AccountSummary> GetAccountSummaryAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default)
@@ -248,6 +296,292 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<OptionQuote>> GetOptionPricesAsync(
+        IbConnectionInfo connectionInfo,
+        string symbol,
+        OptionScope? scope,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+
+        if (string.IsNullOrWhiteSpace(symbol))
+        {
+            throw new ArgumentException("Symbol must not be null or empty.", nameof(symbol));
+        }
+
+        if (scope?.Right is { } requestedRights && (requestedRights & (OptionRights.Calls | OptionRights.Puts)) == 0)
+        {
+            return Array.Empty<OptionQuote>();
+        }
+
+        return await Retry.RunAsync<IReadOnlyList<OptionQuote>>(
+            async ct =>
+            {
+                await EnsureConnectedAsync(connectionInfo, ct).ConfigureAwait(false);
+
+                // Step 1: reqSecDefOptParams — get the option chain metadata.
+                IReadOnlyList<OptionParameter> parameters;
+                try
+                {
+                    parameters = await RequestOptionParametersAsync(symbol, ct).ConfigureAwait(false);
+                }
+                catch (IbApiErrorException ex) when (ex.ErrorCode == 200)
+                {
+                    // TWS error 200 = "No security definition has been found for the request":
+                    // the symbol has no option contracts — return an empty list without retrying.
+                    return Array.Empty<OptionQuote>();
+                }
+
+                if (parameters.Count == 0)
+                {
+                    return Array.Empty<OptionQuote>();
+                }
+
+                // Step 2: Enumerate option contracts per (parameter, expiry). TWS silently ignores
+                // option reqContractDetails requests that omit an expiry, so expiries come from
+                // OptionParameter.expirations (pre-filtered by the DTE window before any request).
+                // Prefer SMART when present to avoid enumerating identical US contracts on 20+ exchanges.
+                var now = Now();
+                var smartParams = parameters
+                    .Where(p => string.Equals(p.exchange, "SMART", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var enumerationParams = smartParams.Count > 0 ? smartParams : parameters;
+
+                int? minDays = scope?.MinExpiryDays;
+                int? maxDays = scope?.MaxExpiryDays;
+                var allDetails = new List<ContractDetails>();
+                var seenConIds = new HashSet<int>();
+
+#pragma warning disable S3267 // Sequential per-expiry requests with per-expiry error handling and cancellation.
+                foreach (var param in enumerationParams)
+                {
+                    List<string?> candidateExpiries;
+                    if (param.expirations is { Count: > 0 })
+                    {
+                        candidateExpiries = param.expirations
+                            .Where(e => !string.IsNullOrWhiteSpace(e))
+                            .Select(e => e.Trim())
+                            .Where(e => DateTime.TryParseExact(
+                                e,
+                                "yyyyMMdd",
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                                out DateTime parsedExpiry)
+                                && ExpiryMatchesScope(parsedExpiry, now, minDays, maxDays))
+                            .Distinct(StringComparer.Ordinal)
+                            .Select(e => (string?)e)
+                            .OrderBy(e => e, StringComparer.Ordinal)
+                            .ToList();
+                    }
+                    else
+                    {
+                        // Fallback for callers/tests supplying parameters without an expiry list.
+                        candidateExpiries = new List<string?> { null };
+                    }
+
+                    foreach (string? expiry in candidateExpiries)
+                    {
+                        var partialContract = new Contract
+                        {
+                            SecType = "OPT",
+                            Symbol = symbol,
+                            Exchange = param.exchange,
+                            Multiplier = string.IsNullOrWhiteSpace(param.multiplier) ? null : param.multiplier,
+                            TradingClass = string.IsNullOrWhiteSpace(param.tradingClass) ? null : param.tradingClass,
+                            LastTradeDateOrContractMonth = expiry,
+                        };
+
+                        IReadOnlyList<ContractDetails> details;
+                        try
+                        {
+                            details = await RequestOptionContractDetailsAsync(partialContract, ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            // Error 200 (no contracts for this expiry/exchange) is expected during enumeration.
+                            if (ex is not IbApiErrorException { ErrorCode: 200 })
+                            {
+                                await Console.Error.WriteLineAsync($"[IB] contract details failed for {param.exchange} expiry {expiry}: {ex.Message}", ct).ConfigureAwait(false);
+                            }
+
+                            continue;
+                        }
+
+                        foreach (var detail in details)
+                        {
+                            if (detail.Contract is { ConId: > 0 })
+                            {
+                                if (seenConIds.Add(detail.Contract.ConId))
+                                {
+                                    allDetails.Add(detail);
+                                }
+                            }
+                            else
+                            {
+                                allDetails.Add(detail);
+                            }
+                        }
+                    }
+                }
+#pragma warning restore S3267
+
+                if (allDetails.Count == 0)
+                {
+                    return Array.Empty<OptionQuote>();
+                }
+
+                // Step 3: Scope filter — DTE window (for null-expiry fallback contracts), strike range, right.
+                var filtered = new List<ContractDetails>();
+
+                foreach (var details in allDetails)
+                {
+                    var contract = details.Contract;
+                    if (contract is null)
+                    {
+                        continue;
+                    }
+
+                    // ConId == 0 means the contract is not yet assigned — skip defensively.
+                    if (contract.ConId == 0)
+                    {
+                        continue;
+                    }
+
+                    // Parse the expiry date once (used by DTE filter below).
+                    // If unparseable or blank → always skip (no sentinel quotes).
+                    if (!DateTime.TryParseExact(
+                        contract.LastTradeDateOrContractMonth,
+                        new[] { "yyyyMMdd", "yyyyMMdd HH:mm:ss" },
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                        out DateTime expiry))
+                    {
+                        continue;
+                    }
+
+                    // DTE filter (applies to contracts from the null-expiry fallback path;
+                    // contracts pre-filtered by expiry are already in scope).
+                    if (minDays.HasValue || maxDays.HasValue)
+                    {
+                        int dte = ExpiryDays.DaysToExpiry(expiry, now);
+                        if (minDays.HasValue && dte < minDays.Value)
+                        {
+                            continue;
+                        }
+
+                        if (maxDays.HasValue && dte > maxDays.Value)
+                        {
+                            continue;
+                        }
+                    }
+
+                    // Strike range filter.
+                    if (scope?.MinStrike is { } minStrike && contract.Strike < minStrike)
+                    {
+                        continue;
+                    }
+
+                    if (scope?.MaxStrike is { } maxStrike && contract.Strike > maxStrike)
+                    {
+                        continue;
+                    }
+
+                    // Always validate the right — skip contracts whose Right is neither "C" nor "P".
+                    var rightUpper = contract.Right?.ToUpperInvariant();
+                    if (rightUpper is not("C" or "P"))
+                    {
+                        continue;
+                    }
+
+                    // Right filter (scope-based).
+                    if (scope?.Right is OptionRights rights)
+                    {
+                        bool isCall = rightUpper == "C";
+                        bool isPut = rightUpper == "P";
+
+                        bool matchesRight;
+                        if ((rights & OptionRights.Calls) != 0 && (rights & OptionRights.Puts) != 0)
+                        {
+                            // Both calls and puts selected (All or explicit combination).
+                            matchesRight = isCall || isPut;
+                        }
+                        else if ((rights & OptionRights.Calls) != 0)
+                        {
+                            matchesRight = isCall;
+                        }
+                        else if ((rights & OptionRights.Puts) != 0)
+                        {
+                            matchesRight = isPut;
+                        }
+                        else
+                        {
+                            // OptionRights.None or unknown - skip.
+                            matchesRight = false;
+                        }
+
+                        if (!matchesRight)
+                        {
+                            continue;
+                        }
+                    }
+
+                    filtered.Add(details);
+                }
+
+                if (filtered.Count == 0)
+                {
+                    return Array.Empty<OptionQuote>();
+                }
+
+                // Step 4: Concurrent per-contract snapshot mktData (bounded parallelism).
+                var semaphore = new SemaphoreSlim(
+                    Math.Max(1, MaxConcurrentSnapshots),
+                    Math.Max(1, MaxConcurrentSnapshots));
+
+                var quoteTasks = new List<Task<OptionQuote?>>();
+
+                foreach (var details in filtered)
+                {
+                    var contract = details.Contract!;
+
+                    // Acquire a slot before issuing the request so that at most
+                    // MaxConcurrentSnapshots snapshot requests are in flight at any time.
+                    await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                    int snapshotReqId = NextRequestId();
+
+                    // The wrapped task releases the semaphore slot when the snapshot completes.
+                    quoteTasks.Add(RequestOptionSnapshotWithSemaphoreAsync(
+                        snapshotReqId, contract, semaphore, cancellationToken));
+                }
+
+                var results = new List<OptionQuote>();
+
+                foreach (var task in quoteTasks)
+                {
+                    var quote = await task.ConfigureAwait(false);
+                    if (quote is not null && (quote.Bid is not null || quote.Ask is not null || quote.Last is not null))
+                    {
+                        results.Add(quote);
+                    }
+                }
+
+                // Step 5: Sort results by expiry, strike, right (matching IOptionsProvider contract).
+                results.Sort(OptionQuoteComparer.Default);
+
+                return results.AsReadOnly();
+            },
+            IsTransientError,
+            RetryOptions,
+            retryAfterProvider: null,
+            cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
         IbConnectionInfo connectionInfo,
         Contract contract,
@@ -287,6 +621,298 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     /// <inheritdoc/>
     public void Dispose()
     {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Returns the explicitly requested account, or <c>null</c> when the caller asked for all accounts.
+    /// </summary>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <returns>The requested account, or <c>null</c>.</returns>
+    internal static string? RequestedAccount(IbConnectionInfo connectionInfo) =>
+        string.IsNullOrWhiteSpace(connectionInfo.AccountId) ? null : connectionInfo.AccountId;
+
+    /// <summary>
+    /// Builds the IB execution filter, applying the explicitly requested account when present.
+    /// </summary>
+    /// <param name="executionFilter">Caller-supplied filter, or <c>null</c> for all executions.</param>
+    /// <param name="requestedAccount">Explicitly requested account, or <c>null</c>.</param>
+    /// <returns>The filter to send to TWS.</returns>
+    internal static ExecutionFilter BuildExecutionFilter(ExecutionFilter? executionFilter, string? requestedAccount)
+    {
+        ExecutionFilter source = executionFilter ?? new ExecutionFilter();
+        return new ExecutionFilter
+        {
+            ClientId = source.ClientId,
+            AcctCode = requestedAccount ?? source.AcctCode,
+            Time = source.Time,
+            Symbol = source.Symbol,
+            SecType = source.SecType,
+            Exchange = source.Exchange,
+            Side = source.Side,
+        };
+    }
+
+    /// <summary>
+    /// Ensures a connection is established and the reader can dispatch callbacks.
+    /// </summary>
+    /// <remarks>
+    /// Internal virtual test seam: unit tests override this method to skip the socket
+    /// handshake when the request primitives are faked.
+    /// </remarks>
+    /// <param name="connectionInfo">Connection configuration.</param>
+    /// <param name="cancellationToken">Caller cancellation token.</param>
+    /// <returns>A task that completes once the socket handshake succeeded.</returns>
+    internal virtual async Task EnsureConnectedAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+
+        if (_socket.IsConnected())
+        {
+            return;
+        }
+
+        var acquired = false;
+        try
+        {
+            await _connectionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquired = true;
+
+            ThrowIfDisposed();
+
+            if (_socket.IsConnected())
+            {
+                return;
+            }
+
+            try
+            {
+                // Requests left over from a previous connection can never complete; fail them instead of
+                // leaving callers waiting on a stale TaskCompletionSource.
+                _wrapper.FailAllPending(new InvalidOperationException("IB connection was lost; previous request results are unavailable."));
+
+                // Retire the previous reader before reconnecting so the dispatch loop cannot process
+                // messages with a reader bound to the dead connection.
+                string? previousError = _wrapper.LastError;
+                _reader = null;
+                _runSignal.issueSignal();
+                _wrapper.ResetApiReady();
+
+                // Sync eConnect uses _signal exclusively (RunReader uses _runSignal), so its internal
+                // handshake loop cannot lose signals; eConnect also sends startApi() on serverVersion.
+                _socket.eConnect(connectionInfo.Host, connectionInfo.Port, connectionInfo.ClientId);
+
+                DateTimeOffset deadline = DateTimeOffset.UtcNow + _connectTimeout;
+                while (!_socket.IsConnected() && DateTimeOffset.UtcNow < deadline)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    if (!string.Equals(_wrapper.LastError, previousError, StringComparison.Ordinal))
+                    {
+                        // eConnect reported a failure through the error callback; no point in waiting.
+                        break;
+                    }
+
+                    await Task.Delay(ConnectPollInterval, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (!_socket.IsConnected())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string detail = string.IsNullOrEmpty(_wrapper.LastError) ? string.Empty : $" Last error: {_wrapper.LastError}";
+                    throw new InvalidOperationException(
+                        $"Failed to connect to Interactive Brokers at {connectionInfo.Host}:{connectionInfo.Port} " +
+                        $"(clientId {connectionInfo.ClientId}) within {_connectTimeout.TotalSeconds:0}s.{detail}");
+                }
+
+                // Connect our EReader to _runSignal so only RunReader ever consumes its signals.
+                // EReader.Start loops while IsConnected(), which sync eConnect has already set true.
+                var reader = new EReader(_socket, _runSignal);
+                _reader = reader;
+                reader.Start();
+                _runSignal.issueSignal();
+
+                // A TCP connection is not yet a usable API session. TWS discards requests that arrive
+                // before it sends nextValidId, without reporting an error, so the request that follows
+                // this method would otherwise hang until the caller's timeout.
+                await WaitForApiSessionAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                CleanupFailedConnection();
+                throw;
+            }
+        }
+        finally
+        {
+            if (acquired)
+            {
+                _connectionGate.Release();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Requests the option chain parameters for a symbol (reqSecDefOptParams).
+    /// </summary>
+    /// <remarks>
+    /// Internal virtual test seam: unit tests override this method to supply in-memory
+    /// parameters without a live TWS connection.
+    /// </remarks>
+    /// <param name="symbol">The underlying ticker symbol.</param>
+    /// <param name="cancellationToken">Caller cancellation token.</param>
+    /// <returns>The option chain parameters reported by IB.</returns>
+    internal virtual async Task<IReadOnlyList<OptionParameter>> RequestOptionParametersAsync(
+        string symbol,
+        CancellationToken cancellationToken)
+    {
+        // TWS reqSecDefOptParams requires the underlying's real ConId (0 fails with error 321).
+        var stockContract = new Contract
+        {
+            SecType = "STK",
+            Symbol = symbol,
+            Exchange = "SMART",
+        };
+
+        IReadOnlyList<ContractDetails> stockDetails;
+        try
+        {
+            stockDetails = await RequestOptionContractDetailsAsync(stockContract, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IbApiErrorException ex) when (ex.ErrorCode == 200)
+        {
+            // TWS error 200 = underlying symbol not found — there are no options to return.
+            return Array.Empty<OptionParameter>();
+        }
+
+        Contract? underlying = stockDetails
+            .Select(d => d.Contract)
+            .FirstOrDefault(c => c is { ConId: > 0 });
+
+        if (underlying is null)
+        {
+            return Array.Empty<OptionParameter>();
+        }
+
+        if (ContractDetailsMinInterval > TimeSpan.Zero)
+        {
+            await Task.Delay(ContractDetailsMinInterval, cancellationToken).ConfigureAwait(false);
+        }
+
+        int reqId = NextRequestId();
+        Task<IReadOnlyList<OptionParameter>> task = _wrapper.RequestOptionParametersAsync(reqId);
+
+        try
+        {
+            string underlyingSymbol = string.IsNullOrWhiteSpace(underlying.Symbol) ? symbol : underlying.Symbol;
+            string underlyingSecType = string.IsNullOrWhiteSpace(underlying.SecType) ? "STK" : underlying.SecType;
+            Send(() => _socket.reqSecDefOptParams(reqId, underlyingSymbol, string.Empty, underlyingSecType, underlying.ConId));
+            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _wrapper.AbandonOptionParametersRequest(reqId);
+        }
+    }
+
+    /// <summary>
+    /// Requests the contract details for a partial option contract (reqContractDetails).
+    /// </summary>
+    /// <remarks>
+    /// Internal virtual test seam: unit tests override this method to supply in-memory
+    /// contract details without a live TWS connection.
+    /// </remarks>
+    /// <param name="contract">The partial option contract to resolve.</param>
+    /// <param name="cancellationToken">Caller cancellation token.</param>
+    /// <returns>The matching contract details reported by IB.</returns>
+    internal virtual async Task<IReadOnlyList<ContractDetails>> RequestOptionContractDetailsAsync(
+        Contract contract,
+        CancellationToken cancellationToken)
+    {
+        // Serialize reqContractDetails requests and enforce minimum spacing between starts;
+        // TWS silently drops bursts of contract-details requests under a soft pacing penalty.
+        await _contractDetailsPacingGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            TimeSpan interval = ContractDetailsMinInterval;
+            if (interval > TimeSpan.Zero)
+            {
+                long lastStartTicks = Interlocked.Read(ref _lastContractDetailsStartTicks);
+                if (lastStartTicks != 0)
+                {
+                    double elapsedMs = (DateTime.UtcNow.Ticks - lastStartTicks) / (double)TimeSpan.TicksPerMillisecond;
+                    double remainingMs = interval.TotalMilliseconds - elapsedMs;
+                    if (remainingMs > 0)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(remainingMs), cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            Interlocked.Exchange(ref _lastContractDetailsStartTicks, DateTime.UtcNow.Ticks);
+
+            int reqId = NextRequestId();
+            Task<IReadOnlyList<ContractDetails>> task = _wrapper.RequestContractDetailsAsync(reqId);
+
+            try
+            {
+                Send(() => _socket.reqContractDetails(reqId, contract));
+                return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _wrapper.AbandonContractDetailsRequest(reqId);
+            }
+        }
+        finally
+        {
+            _contractDetailsPacingGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Requests a market-data snapshot for a single option contract and returns the raw ticks.
+    /// </summary>
+    /// <remarks>
+    /// Internal virtual test seam: unit tests override this method to supply in-memory
+    /// snapshots without a live TWS connection.
+    /// </remarks>
+    /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <param name="contract">The option contract to snapshot.</param>
+    /// <param name="cancellationToken">Caller cancellation token.</param>
+    /// <returns>The latest bid/ask/last ticks for the contract.</returns>
+    internal virtual async Task<OptionSnapshot> RequestOptionSnapshotAsync(
+        int reqId,
+        Contract contract,
+        CancellationToken cancellationToken)
+    {
+        Task<OptionSnapshot> snapshotTask = _wrapper.RequestSnapshotMktDataAsync(reqId);
+
+        try
+        {
+            if (OptionSnapshotMarketDataType is { } marketDataType)
+            {
+                Send(() => _socket.reqMarketDataType(marketDataType));
+            }
+
+            Send(() => _socket.reqMktData(
+                reqId, contract, string.Empty, true, false, null));
+
+            return await snapshotTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _wrapper.AbandonSnapshotMktDataRequest(reqId);
+        }
+    }
+
+    /// <summary>
+    /// Releases the resources used by the client, optionally including managed resources.
+    /// </summary>
+    /// <param name="disposing"><c>true</c> when called from <see cref="Dispose()"/>; <c>false</c> when called from a finalizer.</param>
+    protected virtual void Dispose(bool disposing)
+    {
         if (_disposed)
         {
             return;
@@ -322,7 +948,7 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
         }
 
         // Wake the reader thread so it can observe the disposal flag and exit.
-        _signal.issueSignal();
+        _runSignal.issueSignal();
         _readerThread?.Join(TimeSpan.FromSeconds(2));
         _readerThread = null;
         _reader = null;
@@ -333,32 +959,53 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <summary>
-    /// Returns the explicitly requested account, or <c>null</c> when the caller asked for all accounts.
+    /// Maps an IB <see cref="Contract"/> and snapshot to an <see cref="OptionQuote"/>.
     /// </summary>
-    /// <param name="connectionInfo">Connection configuration.</param>
-    /// <returns>The requested account, or <c>null</c>.</returns>
-    internal static string? RequestedAccount(IbConnectionInfo connectionInfo) =>
-        string.IsNullOrWhiteSpace(connectionInfo.AccountId) ? null : connectionInfo.AccountId;
-
-    /// <summary>
-    /// Builds the IB execution filter, applying the explicitly requested account when present.
-    /// </summary>
-    /// <param name="executionFilter">Caller-supplied filter, or <c>null</c> for all executions.</param>
-    /// <param name="requestedAccount">Explicitly requested account, or <c>null</c>.</param>
-    /// <returns>The filter to send to TWS.</returns>
-    internal static ExecutionFilter BuildExecutionFilter(ExecutionFilter? executionFilter, string? requestedAccount)
+    private static OptionQuote MapToQuote(Contract contract, OptionSnapshot snapshot)
     {
-        ExecutionFilter source = executionFilter ?? new ExecutionFilter();
-        return new ExecutionFilter
+        OptionRight right = string.Equals(contract.Right, "P", StringComparison.OrdinalIgnoreCase)
+            ? OptionRight.Put
+            : OptionRight.Call;
+
+        DateTime expiry;
+        if (!string.IsNullOrWhiteSpace(contract.LastTradeDateOrContractMonth)
+            && DateTime.TryParseExact(
+                contract.LastTradeDateOrContractMonth,
+                new[] { "yyyyMMdd", "yyyyMMdd HH:mm:ss" },
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out expiry))
         {
-            ClientId = source.ClientId,
-            AcctCode = requestedAccount ?? source.AcctCode,
-            Time = source.Time,
-            Symbol = source.Symbol,
-            SecType = source.SecType,
-            Exchange = source.Exchange,
-            Side = source.Side,
-        };
+            // Already UTC.
+        }
+        else
+        {
+            expiry = DateTime.MinValue;
+        }
+
+        string symbol;
+        if (!string.IsNullOrWhiteSpace(contract.Symbol))
+        {
+            symbol = contract.Symbol;
+        }
+        else if (!string.IsNullOrWhiteSpace(contract.LocalSymbol))
+        {
+            symbol = contract.LocalSymbol;
+        }
+        else
+        {
+            symbol = string.Empty;
+        }
+
+        return new OptionQuote(
+            symbol: symbol,
+            contractId: contract.ConId.ToString(CultureInfo.InvariantCulture),
+            strike: contract.Strike,
+            expiry: expiry,
+            right: right,
+            bid: snapshot.bid,
+            ask: snapshot.ask,
+            last: snapshot.last);
     }
 
     /// <summary>
@@ -379,6 +1026,74 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
         return currency ?? "USD";
+    }
+
+    /// <summary>
+    /// Checks whether a parsed expiry date falls inside the inclusive DTE bounds.
+    /// </summary>
+    private static bool ExpiryMatchesScope(DateTime expiry, DateTime now, int? minDays, int? maxDays)
+    {
+        int dte = ExpiryDays.DaysToExpiry(expiry, now);
+        return (!minDays.HasValue || dte >= minDays.Value) && (!maxDays.HasValue || dte <= maxDays.Value);
+    }
+
+    /// <summary>
+    /// Predicate that identifies transient IB errors suitable for retry.
+    /// </summary>
+    private static bool IsTransientError(Exception ex)
+    {
+        // Connection-level failures and timeout exceptions are transient.
+        // TWS errors 200 (no security definition found) and 321 (invalid request) are permanent.
+        return ex is not IbApiErrorException { ErrorCode: 200 or 321 }
+            && (ex is OperationCanceledException
+                or TimeoutException
+                or InvalidOperationException
+                or AggregateException);
+    }
+
+    /// <summary>
+    /// Requests a snapshot for a single option contract and maps it to an <see cref="OptionQuote"/>.
+    /// Returns <c>null</c> when the snapshot fails (logged to console).
+    /// </summary>
+    private async Task<OptionQuote?> RequestOptionSnapshotWithToleranceAsync(
+        int reqId,
+        Contract contract,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            OptionSnapshot snapshot = await RequestOptionSnapshotAsync(reqId, contract, cancellationToken).ConfigureAwait(false);
+            return MapToQuote(contract, snapshot);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await Console.Error.WriteLineAsync($"[IB] snapshot failed for contract {contract.ConId}: {ex.Message}", cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Requests a snapshot with bounded parallelism via a semaphore.
+    /// Releases the semaphore slot when the request completes (success or failure).
+    /// </summary>
+    private async Task<OptionQuote?> RequestOptionSnapshotWithSemaphoreAsync(
+        int reqId,
+        Contract contract,
+        SemaphoreSlim semaphore,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await RequestOptionSnapshotWithToleranceAsync(reqId, contract, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            semaphore.Release();
+        }
     }
 
     /// <summary>
@@ -425,111 +1140,16 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     }
 
     /// <summary>
-    /// Ensures a connection is established and the reader can dispatch callbacks.
-    /// </summary>
-    /// <param name="connectionInfo">Connection configuration.</param>
-    /// <param name="cancellationToken">Caller cancellation token.</param>
-    /// <returns>A task that completes once the socket handshake succeeded.</returns>
-    private async Task EnsureConnectedAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken)
-    {
-        ThrowIfDisposed();
-
-        if (_socket.IsConnected())
-        {
-            return;
-        }
-
-        var acquired = false;
-        try
-        {
-            await _connectionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            acquired = true;
-
-            ThrowIfDisposed();
-
-            if (_socket.IsConnected())
-            {
-                return;
-            }
-
-            try
-            {
-                // Requests left over from a previous connection can never complete; fail them instead of
-                // leaving callers waiting on a stale TaskCompletionSource.
-                _wrapper.FailAllPending(new InvalidOperationException("IB connection was lost; previous request results are unavailable."));
-
-                // Retire the previous reader before reconnecting so the dispatch loop cannot process
-                // messages with a reader bound to the dead connection.
-                string? previousError = _wrapper.LastError;
-                _reader = null;
-                _signal.issueSignal();
-                _wrapper.ResetApiReady();
-
-                _socket.eConnect(connectionInfo.Host, connectionInfo.Port, connectionInfo.ClientId);
-
-                DateTimeOffset deadline = DateTimeOffset.UtcNow + _connectTimeout;
-                while (!_socket.IsConnected() && DateTimeOffset.UtcNow < deadline)
-                {
-                    if (!string.Equals(_wrapper.LastError, previousError, StringComparison.Ordinal))
-                    {
-                        // eConnect reported a failure through the error callback; no point in waiting.
-                        break;
-                    }
-
-                    await Task.Delay(ConnectPollInterval, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (!_socket.IsConnected())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string detail = string.IsNullOrEmpty(_wrapper.LastError) ? string.Empty : $" Last error: {_wrapper.LastError}";
-                    throw new InvalidOperationException(
-                        $"Failed to connect to Interactive Brokers at {connectionInfo.Host}:{connectionInfo.Port} " +
-                        $"(clientId {connectionInfo.ClientId}) within {_connectTimeout.TotalSeconds:0}s.{detail}");
-                }
-
-                // EReader.Start only spins up the byte-reading thread; callbacks are dispatched by
-                // processMsgs, which the long-lived reader loop invokes. The reader is recreated per
-                // connection because its internal thread ends with the previous socket.
-                var reader = new EReader(_socket, _signal);
-                reader.Start();
-                _reader = reader;
-                _signal.issueSignal();
-
-                // A TCP connection is not yet a usable API session. TWS discards requests that arrive
-                // before it sends nextValidId, without reporting an error, so the request that follows
-                // this method would otherwise hang until the caller's timeout.
-                await WaitForApiSessionAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                CleanupFailedConnection();
-                throw;
-            }
-        }
-        finally
-        {
-            if (acquired)
-            {
-                _connectionGate.Release();
-            }
-        }
-    }
-
-    /// <summary>
     /// Leaves no half-initialised session behind after a failed connect or readiness wait.
     /// </summary>
     private void CleanupFailedConnection()
     {
         _wrapper.FailAllPending(new InvalidOperationException("IB connection attempt failed; previous request results are unavailable."));
 
-        if (_socket.IsConnected())
-        {
-            TrySend(() => _socket.eDisconnect());
-        }
+        TrySend(() => _socket.eDisconnect());
 
         _reader = null;
-        _signal.issueSignal();
+        _runSignal.issueSignal();
         _wrapper.ResetApiReady();
     }
 
@@ -563,7 +1183,7 @@ public sealed class InteractiveBrokersClient : IInteractiveBrokersClient, IDispo
     {
         while (!_disposed)
         {
-            _signal.waitForSignal();
+            _runSignal.waitForSignal();
 
             if (_disposed)
             {
