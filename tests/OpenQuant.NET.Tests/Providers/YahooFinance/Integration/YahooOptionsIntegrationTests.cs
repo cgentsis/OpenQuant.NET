@@ -33,8 +33,8 @@ public sealed class YahooOptionsIntegrationTests
                 quote.Strike > 0,
                 $"Strike must be positive, got {quote.Strike}.");
             Assert.True(
-                quote.Expiry > now,
-                $"Expiry must not be in the past, got {quote.Expiry}.");
+                quote.Expiry.Date >= now.Date,
+                $"Expiry date must not be before today, got {quote.Expiry}.");
             Assert.True(
                 quote.Bid is not null || quote.Ask is not null || quote.Last is not null,
                 $"At least one of Bid/Ask/Last must be non-null for {quote.ContractId}.");

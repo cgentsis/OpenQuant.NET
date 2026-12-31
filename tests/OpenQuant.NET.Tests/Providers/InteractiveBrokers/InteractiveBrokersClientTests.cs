@@ -480,6 +480,55 @@ public class InteractiveBrokersClientTests
         Assert.Empty(quotes);
     }
 
+    [Fact]
+    public async Task GetOptionPricesAsync_Error200OnParameters_ReturnsEmptyWithoutRetry()
+    {
+        using var client = new FakeIbClient(
+            (_, _) => Task.FromException<IReadOnlyList<OptionParameter>>(new IbApiErrorException(200, "No security definition has been found for the request")),
+            (_, _) => Task.FromResult<IReadOnlyList<ContractDetails>>(Array.Empty<ContractDetails>()),
+            (_, _, _) => Task.FromResult(new OptionSnapshot(1.0, 1.2, 1.1)));
+        client.Now = () => PinnedNow;
+
+        IReadOnlyList<OptionQuote> quotes = await client.GetOptionPricesAsync(DummyConnection, "UNKNOWN", null);
+
+        Assert.Empty(quotes);
+        Assert.Equal(1, client.ParametersRequestCount);
+        Assert.Equal(0, client.ContractDetailsRequestCount);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_CurrencyWildcard_RequestsWithoutCurrencyFilterAndIncludesEurContracts()
+    {
+        var parameters = new[]
+        {
+            new OptionParameter("XETRA", 500, "SAP", "100", Array.Empty<string>(), Array.Empty<string>()),
+        };
+        var details = new[]
+        {
+            CreateDetails(70001, 150, "C", "20260116"),
+        };
+
+        var requestedCurrencies = new List<string?>();
+
+        using var client = new FakeIbClient(
+            (_, _) => Task.FromResult<IReadOnlyList<OptionParameter>>(parameters),
+            (contract, _) =>
+            {
+                requestedCurrencies.Add(contract.Currency);
+                details[0].Contract.Currency = "EUR";
+                return Task.FromResult<IReadOnlyList<ContractDetails>>(details);
+            },
+            (_, _, _) => Task.FromResult(new OptionSnapshot(3.1, 3.3, 3.2)));
+        client.Now = () => PinnedNow;
+
+        IReadOnlyList<OptionQuote> quotes = await client.GetOptionPricesAsync(DummyConnection, "SAP", null);
+
+        Assert.Single(requestedCurrencies);
+        Assert.True(string.IsNullOrEmpty(requestedCurrencies[0]), "Partial contract must not hardcode Currency.");
+        Assert.Single(quotes);
+        Assert.Equal("70001", quotes[0].ContractId);
+    }
+
     private static ContractDetails CreateDetails(int conId, double strike, string? right, string expiry)
     {
         return new ContractDetails

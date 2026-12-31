@@ -90,6 +90,7 @@ M4:  10 (after 5 and 9)┘
 | D12 | IB contract enumeration uses `reqContractDetails` with a partial option contract (empty expiry) after `reqSecDefOptParams` | The TWS API has no dedicated "list expiries" call; a partial contract search returns all matching option contracts (conId, expiry, strike, right). |
 | D13 | Council review (2026-12-31): DTE standardized to the shared internal `ExpiryDays.DaysToExpiry` (calendar-day difference, 0 = expires today); results sorted by the shared `OptionQuoteComparer` (expiry → strike → right, Call before Put) in both providers; the IB filter always skips unparseable expiries and unknown/null rights (no sentinel quotes) | The review council found IB returned unsorted results (violating the documented contract) and the two providers used different DTE formulas (IB `Math.Ceiling((expiry - now).TotalDays)` vs Yahoo `(expiry.Date - now.Date).Days`) that select different contract sets for the same scope. See `docs/reviews/code.md` (gitignored). |
 | D14 | PR #42 review fixes: all-null quotes (bid/ask/last all null) omitted in both providers (amends D9; partial-null quotes still included); EWrapperImpl timers and callbacks share `_lock` and return snapshot copies instead of live list views; cookie response disposed; `ContractDetailsGraceDurationMs` honoured per request; skipped contract-details failures logged; `RetryOptions` validated with `ArgumentOutOfRangeException` | Review findings on PR #42: data race on live Details list, leaked cookie response, dead grace-duration seam, silent partial failures, missing RetryOptions validation |
+| D15 | Personal-review fixes (2026-12-31): browser User-Agent on Yahoo cookie/crumb/options requests; crumb errors wrapped in `OptionsRequestException` (401 cookie refresh once, `Retry-After` honoured); Yahoo DTOs aligned to live schema (entry `expirationDate` Unix int, contract `expiration` Unix int, `LastTradeDate` last resort); IB 2104 special case removed, error `200` handled via `IbApiErrorException` (empty list on parameters without retry, skip on details); IB `Currency` wildcard; option-param sentinel excluded; `Retry` delay overflow clamp | Verified live Yahoo 429s were a client User-Agent bug (not environmental), and live Yahoo DTOs had been guessed as ISO strings instead of the real numeric schema. Fixed all; full suite now 435 passed / 0 failed / 20 skipped including live Yahoo options tests. |
 
 ## Risks and assumptions
 
@@ -125,7 +126,7 @@ M4:  10 (after 5 and 9)┘
 | Risk | Mitigation | Owning task |
 | --- | --- | --- |
 | IB option flow is multi-step and callback-driven | Extend `EWrapperImpl` with the existing `RequestXxxAsync`/`AbandonXxxRequest`/`FailAllPending` pattern; snapshot-only mktData keeps the flow bounded; live integration test covers the real sequence | 6, 7, 9 |
-| `reqContractDetails` batch completion | Deterministic completion via `contractDetailsEnd(int)` (present in `opentws.ibapi` 9.79.1); the 1500 ms silence grace (reset per callback) and `error` 2104 → empty result remain as fallbacks; verify against live TWS | 6, 9 |
+| `reqContractDetails` batch completion | Deterministic completion via `contractDetailsEnd(int)` (present in `opentws.ibapi` 9.79.1); the 1500 ms silence grace (reset per callback) remains as a fallback; TWS error `200` skips the parameter (and returns an empty list on `reqSecDefOptParams`); `2104` is informational and ignored; verify against live TWS | 6, 9 |
 | Yahoo v7 endpoint requires cookie + crumb auth and can 401 | Verified cookie (`fc.yahoo.com`) + crumb (`v1/test/getcrumb`) flow; refresh on 401; unit tests mock `HttpClient`; integration test hits live endpoint | 4, 5 |
 | Transient failures / rate limits on both APIs | Shared retry helper with exponential backoff and configurable max attempts; `Retry-After` honoured (Yahoo) | 2, 4, 7 |
 | 50 ms budget missed by orchestration overhead | Flat-list mapping and retry bookkeeping are allocation-light; budget verified by a dedicated measurement test | 10 |
@@ -141,7 +142,7 @@ M4:  10 (after 5 and 9)┘
 | Interactive Brokers | 1000 contracts (fake client) | 1.55 ms | < 50 ms | ✅ Pass |
 
 Both providers complete orchestration (deserialization, scope filtering, mapping) well within the 50 ms budget. Re-verified after the council ordering fix (D13) — the budget tests still pass.
-See `tests/OpenQuant.NET.Tests/Performance/OptionRetrievalBudgetTests.cs`.
+See `tests/OpenQuant.NET.Tests/Performance/OptionRetrievalBudgetTests.cs`. Post-D15 full suite (2026-12-31): **435 passed, 0 failed, 20 skipped** (including live Yahoo options integration tests).
 
 ## Open questions
 

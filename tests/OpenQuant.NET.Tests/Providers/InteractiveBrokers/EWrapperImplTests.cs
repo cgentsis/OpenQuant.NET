@@ -43,7 +43,7 @@ public class EWrapperImplTests
 
         wrapper.error(1, 200, "no security definition");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => first.WaitAsync(TestTimeout));
 
         wrapper.accountSummary(2, "DU1", AccountSummaryTags.NetLiquidation, "1", "USD");
         wrapper.accountSummaryEnd(2);
@@ -79,8 +79,8 @@ public class EWrapperImplTests
 
         wrapper.error(-1, 504, "Not connected");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => trades.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => summary.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => trades.WaitAsync(TestTimeout));
         Assert.NotNull(wrapper.LastError);
         Assert.Contains("Not connected", wrapper.LastError, StringComparison.Ordinal);
     }
@@ -475,11 +475,11 @@ public class EWrapperImplTests
 
         wrapper.error(-1, 504, "Not connected");
 
-        InvalidOperationException summaryEx =
-            await Assert.ThrowsAsync<InvalidOperationException>(() => summary.WaitAsync(TestTimeout));
+        IbApiErrorException summaryEx =
+            await Assert.ThrowsAsync<IbApiErrorException>(() => summary.WaitAsync(TestTimeout));
         Assert.Contains("504", summaryEx.Message);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => apiReady.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => apiReady.WaitAsync(TestTimeout));
         Assert.NotNull(wrapper.LastError);
         Assert.Contains("504", wrapper.LastError);
     }
@@ -533,7 +533,7 @@ public class EWrapperImplTests
         // errorCode 200 = "no security definition found" — not in the informational or fatal sets.
         wrapper.error(200, 200, "no security definition found");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => first.WaitAsync(TestTimeout));
 
         // Second should be unaffected.
         wrapper.accountSummary(201, "DU1", AccountSummaryTags.NetLiquidation, "100", "USD");
@@ -969,7 +969,7 @@ public class EWrapperImplTests
 
         wrapper.error(300, 200, "invalid execution filter");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
     }
 
     [Fact]
@@ -1312,11 +1312,13 @@ public class EWrapperImplTests
             "100",
             new HashSet<string> { "20270319" },
             new HashSet<double> { 4800, 4900 });
+
+        // The empty-collections sentinel signals completion without adding a spurious parameter.
         wrapper.securityDefinitionOptionParameter(500, "CBOE", 654321, "ESP", "100", new HashSet<string>(), new HashSet<double>());
 
         IReadOnlyList<OptionParameter> parameters = await task.WaitAsync(TestTimeout);
 
-        Assert.Equal(3, parameters.Count);
+        Assert.Equal(2, parameters.Count);
 
         OptionParameter first = parameters[0];
         Assert.Equal("AMEX", first.exchange);
@@ -1334,11 +1336,6 @@ public class EWrapperImplTests
         Assert.Equal("NYSE", second.exchange);
         Assert.Single(second.expirations);
         Assert.Equal(2, second.strikes.Count);
-
-        OptionParameter third = parameters[2];
-        Assert.Equal("CBOE", third.exchange);
-        Assert.Empty(third.expirations);
-        Assert.Empty(third.strikes);
     }
 
     [Fact]
@@ -1417,8 +1414,8 @@ public class EWrapperImplTests
             222,
             "ESP",
             "100",
-            new HashSet<string>(),
-            new HashSet<double>());
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 100 });
         wrapper.securityDefinitionOptionParameter(520, "NYSE", 222, "ESP", "100", new HashSet<string>(), new HashSet<double>());
 
         IReadOnlyList<OptionParameter> result = await second.WaitAsync(TestTimeout);
@@ -1433,7 +1430,7 @@ public class EWrapperImplTests
 
         wrapper.error(530, 210, "No options available");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
     }
 
     [Fact]
@@ -1442,6 +1439,14 @@ public class EWrapperImplTests
         var wrapper = new EWrapperImpl();
         Task<IReadOnlyList<OptionParameter>> task = wrapper.RequestOptionParametersAsync(540);
 
+        wrapper.securityDefinitionOptionParameter(
+            540,
+            "AMEX",
+            333,
+            "ESP",
+            "100",
+            new HashSet<string> { "20270115" },
+            new HashSet<double> { 100 });
         wrapper.securityDefinitionOptionParameter(
             540,
             "AMEX",
@@ -1549,44 +1554,40 @@ public class EWrapperImplTests
     }
 
     [Fact]
-    public async Task RequestContractDetailsAsync_Error2104CompletesWithEmptyList()
+    public async Task RequestContractDetailsAsync_Error200FailsRequest()
     {
         var wrapper = new EWrapperImpl();
 
-        // Override grace to a long duration so it doesn't fire before error 2104.
+        // Error 200 ("No security definition has been found") is a request failure and carries its error code.
         wrapper.ContractDetailsGraceDurationMs = 30000;
 
         Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(620);
 
-        // Error 2104 means "No contract data" — should complete with empty list.
-        wrapper.error(620, 2104, "No contract data");
+        wrapper.error(620, 200, "No security definition has been found for the request");
 
-        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        var ex = await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
 
-        Assert.Empty(details);
+        Assert.Equal(200, ex.ErrorCode);
+        Assert.Contains("IB error 200", ex.Message);
     }
 
     [Fact]
-    public async Task RequestContractDetailsAsync_Error2104WithNegativeId_DoesNotComplete()
+    public async Task RequestContractDetailsAsync_Error2104WithPositiveId_IgnoresInformationalNotice()
     {
         var wrapper = new EWrapperImpl();
         wrapper.ContractDetailsGraceDurationMs = 30000;
 
         Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(630);
 
-        // error(-1, 2104, ...) should NOT complete the request (id <= 0).
-        wrapper.error(-1, 2104, "Market data farm connection is OK");
+        // 2104 is "Market data farm connection is OK" — informational, must NOT complete or fault the request.
+        wrapper.error(630, 2104, "Market data farm connection is OK");
 
         Assert.False(task.IsCompleted);
 
-        // Normal completion should still work.
-        var contract = new ContractDetails
+        wrapper.contractDetails(630, new ContractDetails
         {
-            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
-        };
-        wrapper.contractDetails(630, contract);
-
-        // Deterministic completion via contractDetailsEnd.
+            Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD" },
+        });
         wrapper.contractDetailsEnd(630);
 
         IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
@@ -1673,7 +1674,7 @@ public class EWrapperImplTests
 
         wrapper.error(640, 1102, "Disk overflow error");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
     }
 
     [Fact]
@@ -1920,7 +1921,7 @@ public class EWrapperImplTests
 
         wrapper.error(760, 312, "Snapshot error");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
     }
 
     [Fact]

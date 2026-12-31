@@ -58,7 +58,6 @@ public class OptionRetrievalBudgetTests
         var optionExpirations = new List<YahooOptionExpiration>();
         foreach (var expiry in expiries)
         {
-            var isoDate = expiry.UtcDateTime.ToString("yyyy-MM-dd'T'00:00:00'Z'", CultureInfo.InvariantCulture);
             var calls = new List<YahooOptionContract>();
             var puts = new List<YahooOptionContract>();
 
@@ -93,7 +92,7 @@ public class OptionRetrievalBudgetTests
 
             optionExpirations.Add(new YahooOptionExpiration
             {
-                ExpirationDate = isoDate,
+                ExpirationDate = expiry.ToUnixTimeSeconds(),
                 Calls = calls,
                 Puts = puts,
             });

@@ -95,8 +95,8 @@ implementing the full option chain flow over the TWS API, with scoping applied
      the snapshot tolerance wrapper when the token is cancelled, and
      `Retry.RunAsync` rethrows without retrying when
      `cancellationToken.IsCancellationRequested`.
-   - **Empty result:** a symbol with no option contracts (error 2104) returns
-     an empty list.
+   - **Empty result:** a symbol with no option contracts (empty parameters or
+     TWS error 200, non-transient — no retry) returns an empty list.
 3. The injectable clock (internal property `Func<DateTime> Now`, default
    `DateTime.UtcNow`) lives on the client (not the provider), since DTE
    filtering happens here.
@@ -153,7 +153,7 @@ via `client.Now` for DTE determinism):
    tick values.
 2. Scope applied before snapshots: 4 contracts, DTE window 3–3 → exactly 2
    snapshot requests (< 4 total details), 2 quotes.
-3. Empty option parameters (the 2104 path) → empty result, 0 details and 0
+3. Empty option parameters (empty list or error 200 path) → empty result, 0 details and 0
    snapshot requests (details/snapshot fakes throw if invoked).
 4. One snapshot fails (fake throws for one contract) → that contract is
    skipped via the real tolerance wrapper, the other two quotes are present.

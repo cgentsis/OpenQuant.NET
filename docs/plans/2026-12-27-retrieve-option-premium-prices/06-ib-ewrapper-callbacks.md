@@ -72,11 +72,11 @@ Contract)`, `reqMktData(int reqId, Contract, string, bool, bool, List)`,
      callback cancels the grace timer. Fallback: complete after a
      configurable silence grace period (default **1500 ms**, reset on each
      callback) with no new `contractDetails` callback for that `reqId`;
-     complete immediately with an empty result if the `error` callback
-     reports code **2104** ("No contract data") for that `reqId` (checked
-     before the informational-range early return); fail the request for other
-     per-request error codes, routed through the existing per-request error
-     handling.
+     fail the request with `IbApiErrorException` (carrying `ErrorCode`) on
+     per-request error codes including **200** ("No security definition has
+     been found"). Code **2104** is "Market data farm connection is OK"
+     (informational) and is ignored, not treated as empty contract data
+     (corrected 2026-12-31; the original spec mislabelled 2104).
    - `internal void AbandonContractDetailsRequest(int reqId)` removes the
      pending state (cancels the grace timer).
 3. **Snapshot market data pair.**
@@ -141,7 +141,7 @@ Task 7. Runs in parallel with the Yahoo track.
     future) — proves the end callback cancels the grace timer.
   - `contractDetailsEnd` with no prior callback → completes with an empty list.
   - `contractDetailsEnd` after grace completion → silently ignored.
-  - `error` 2104 → completes with an empty list.
+  - `error` 200 → request faulted with `IbApiErrorException` (`ErrorCode == 200`); `error` 2104 (even with positive id) → ignored as informational.
   - other `error` code → request faulted.
   - `AbandonContractDetailsRequest` cancels the grace timer (no completion
     after abandon).

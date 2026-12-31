@@ -122,13 +122,21 @@ internal static class Retry
             }
         }
 
-        var computed = options.BaseDelay * Math.Pow(options.BackoffMultiplier, attempt);
+        double delayMs = options.BaseDelay.TotalMilliseconds * Math.Pow(options.BackoffMultiplier, attempt);
 
-        if (options.MaxDelay.HasValue && computed > options.MaxDelay.Value)
+        if (options.MaxDelay.HasValue &&
+            (double.IsNaN(delayMs) || double.IsInfinity(delayMs) || delayMs > options.MaxDelay.Value.TotalMilliseconds))
         {
-            computed = options.MaxDelay.Value;
+            return options.MaxDelay.Value;
         }
 
-        return computed;
+        // Task.Delay rejects delays above ~49.7 days (uint.MaxValue - 1 ms); clamp before TimeSpan conversion
+        // so uncapped overflow can never produce a delay that Task.Delay rejects.
+        if (double.IsNaN(delayMs) || double.IsInfinity(delayMs) || delayMs > (double)int.MaxValue - 1)
+        {
+            return TimeSpan.FromMilliseconds(int.MaxValue - 1L);
+        }
+
+        return TimeSpan.FromMilliseconds(Math.Max(0, delayMs));
     }
 }

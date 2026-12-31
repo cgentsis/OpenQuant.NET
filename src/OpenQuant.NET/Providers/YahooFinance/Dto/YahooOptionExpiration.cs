@@ -9,11 +9,11 @@ namespace OpenQuant.Providers.YahooFinance.Dto;
 internal sealed record YahooOptionExpiration
 {
     /// <summary>
-    /// Gets the expiration date as an ISO-8601 string (e.g. <c>"2026-12-30T00:00:00Z"</c>).
+    /// Gets the expiration date as a Unix seconds timestamp (e.g. <c>1798588800</c>).
     /// Maps to the JSON property <c>"expirationDate"</c>.
     /// </summary>
     [JsonPropertyName("expirationDate")]
-    public string? ExpirationDate { get; init; }
+    public long? ExpirationDate { get; init; }
 
     /// <summary>
     /// Gets the call option contracts for this expiration.

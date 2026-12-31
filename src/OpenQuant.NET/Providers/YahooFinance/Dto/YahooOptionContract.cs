@@ -51,8 +51,16 @@ internal sealed record YahooOptionContract
     public double? Ask { get; init; }
 
     /// <summary>
+    /// Gets the option expiration date as a Unix seconds timestamp.
+    /// Per-contract fallback for the expiry when the expiry entry's
+    /// <c>expirationDate</c> is absent. Maps to the JSON property <c>"expiration"</c>.
+    /// </summary>
+    [JsonPropertyName("expiration")]
+    public long? Expiration { get; init; }
+
+    /// <summary>
     /// Gets the last trade date as a Unix seconds timestamp.
-    /// Used as a fallback for the expiry when <c>expirationDate</c> is absent.
+    /// Used only as a last-resort fallback for the expiry when <c>expirationDate</c> is absent.
     /// Maps to the JSON property <c>"lastTradeDate"</c>.
     /// </summary>
     [JsonPropertyName("lastTradeDate")]

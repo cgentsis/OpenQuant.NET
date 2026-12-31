@@ -286,8 +286,17 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
                 await EnsureConnectedAsync(connectionInfo, ct).ConfigureAwait(false);
 
                 // Step 1: reqSecDefOptParams — get the option chain metadata.
-                IReadOnlyList<OptionParameter> parameters =
-                    await RequestOptionParametersAsync(symbol, ct).ConfigureAwait(false);
+                IReadOnlyList<OptionParameter> parameters;
+                try
+                {
+                    parameters = await RequestOptionParametersAsync(symbol, ct).ConfigureAwait(false);
+                }
+                catch (IbApiErrorException ex) when (ex.ErrorCode == 200)
+                {
+                    // TWS error 200 = "No security definition has been found for the request":
+                    // the symbol has no option contracts — return an empty list without retrying.
+                    return Array.Empty<OptionQuote>();
+                }
 
                 if (parameters.Count == 0)
                 {
@@ -307,7 +316,6 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
                     {
                         SecType = "OPT",
                         Symbol = symbol,
-                        Currency = "USD",
                         Exchange = param.exchange,
                     };
 
@@ -323,7 +331,12 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
                     catch (Exception ex)
                     {
                         // Non-cancellation failure — log and skip this parameter's details.
-                        await Console.Error.WriteLineAsync($"[IB] contract details failed for {param.exchange}: {ex.Message}", cancellationToken).ConfigureAwait(false);
+                        // Error 200 (no contracts for this exchange/class) is expected when enumerating exchanges.
+                        if (ex is not IbApiErrorException { ErrorCode: 200 })
+                        {
+                            await Console.Error.WriteLineAsync($"[IB] contract details failed for {param.exchange}: {ex.Message}", cancellationToken).ConfigureAwait(false);
+                        }
+
                         continue;
                     }
 
@@ -868,10 +881,12 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
     private static bool IsTransientError(Exception ex)
     {
         // Connection-level failures and timeout exceptions are transient.
-        return ex is OperationCanceledException
-            or TimeoutException
-            or InvalidOperationException
-            or AggregateException;
+        // TWS error 200 (no security definition found) is permanent and must not be retried.
+        return ex is not IbApiErrorException { ErrorCode: 200 }
+            && (ex is OperationCanceledException
+                or TimeoutException
+                or InvalidOperationException
+                or AggregateException);
     }
 
     /// <summary>

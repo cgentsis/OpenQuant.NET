@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using OpenQuant.Infrastructure;
@@ -14,6 +13,11 @@ namespace OpenQuant.Providers.YahooFinance;
 /// </summary>
 public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
 {
+    /// <summary>
+    /// Browser-like User-Agent header required by Yahoo's crumb and option endpoints (they return 429 otherwise).
+    /// </summary>
+    private const string OptionsBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
     private static readonly Uri DefaultBaseUri = new("https://query1.finance.yahoo.com/v8/finance/chart");
     private static readonly Uri CookieUrl = new("https://fc.yahoo.com");
 
@@ -240,12 +244,16 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
                 continue;
             }
 
-            // Resolve the expiry: prefer the entry-level ExpirationDate, fall back to
-            // the contract's LastTradeDate (unix seconds) when it is absent.
+            // Resolve the expiry: prefer the entry-level ExpirationDate, then the contract's
+            // own Expiration (unix seconds). LastTradeDate is only a last-resort fallback.
             DateTime expiry;
             if (entryExpiry is { } resolvedExpiry)
             {
                 expiry = resolvedExpiry;
+            }
+            else if (contract.Expiration is { } expirationSeconds)
+            {
+                expiry = DateTimeOffset.FromUnixTimeSeconds(expirationSeconds).UtcDateTime;
             }
             else if (contract.LastTradeDate is { } lastTradeDate)
             {
@@ -348,7 +356,7 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
 
     private async Task<YahooOptionChainResponse> FetchOptionChainAsync(string symbol, CancellationToken token)
     {
-        var host = new Uri($"{_baseUri.Scheme}://{_baseUri.Host}");
+        var host = _baseUri.GetLeftPart(UriPartial.Authority);
 
         // Step 1: Cookie request.
         await GetCookieAsync(token).ConfigureAwait(false);
@@ -358,7 +366,7 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
 
         // Step 3: Options request.
         var optionsUrl = $"{host}/v7/finance/options/{Uri.EscapeDataString(symbol)}?crumb={Uri.EscapeDataString(crumb)}";
-        var response = await _httpClient.GetAsync(optionsUrl, token).ConfigureAwait(false);
+        var response = await SendOptionsGetAsync(optionsUrl, token).ConfigureAwait(false);
 
         // Step 4: 401 refresh.
         if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -368,17 +376,13 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
             await GetCookieAsync(token).ConfigureAwait(false);
             crumb = await GetCrumbAsync(host, token).ConfigureAwait(false);
             optionsUrl = $"{host}/v7/finance/options/{Uri.EscapeDataString(symbol)}?crumb={Uri.EscapeDataString(crumb)}";
-            response = await _httpClient.GetAsync(optionsUrl, token).ConfigureAwait(false);
+            response = await SendOptionsGetAsync(optionsUrl, token).ConfigureAwait(false);
         }
 
         try
         {
-            // Step 5: Handle non-success status.
             if (!response.IsSuccessStatusCode)
             {
-                // Carry the response so the retry policy can inspect the status and
-                // Retry-After header. The headers are already parsed, so they remain
-                // accessible after the response is disposed in the finally block.
                 throw new OptionsRequestException(
                     $"Options request failed: {response.StatusCode}",
                     response.StatusCode,
@@ -399,17 +403,45 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
     private async Task GetCookieAsync(CancellationToken token)
     {
         // The cookie request is expected to return 404; the point is the Set-Cookie header.
-        using var request = new HttpRequestMessage(HttpMethod.Get, CookieUrl);
-        using var response = await _httpClient.SendAsync(request, token).ConfigureAwait(false);
-
-        // Cookie is set via Set-Cookie header; response body is expected to be empty/404.
+        using var response = await SendOptionsGetAsync(CookieUrl.ToString(), token).ConfigureAwait(false);
     }
 
-    private async Task<string> GetCrumbAsync(Uri host, CancellationToken token)
+    private async Task<string> GetCrumbAsync(string host, CancellationToken token)
     {
         var crumbUrl = $"{host}/v1/test/getcrumb";
-        var content = await _httpClient.GetStringAsync(crumbUrl, token).ConfigureAwait(false);
-        return content;
+        var response = await SendOptionsGetAsync(crumbUrl, token).ConfigureAwait(false);
+
+        // 401 means the cookie is stale — refresh and retry once.
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            response.Dispose();
+            await GetCookieAsync(token).ConfigureAwait(false);
+            response = await SendOptionsGetAsync(crumbUrl, token).ConfigureAwait(false);
+        }
+
+        try
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new OptionsRequestException(
+                    $"Crumb request failed: {response.StatusCode}",
+                    response.StatusCode,
+                    response);
+            }
+
+            return (await response.Content.ReadAsStringAsync(token).ConfigureAwait(false)).Trim();
+        }
+        finally
+        {
+            response.Dispose();
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendOptionsGetAsync(string url, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("User-Agent", OptionsBrowserUserAgent);
+        return await _httpClient.SendAsync(request, token).ConfigureAwait(false);
     }
 
     private IReadOnlyList<OptionQuote> MapAndFilter(YahooOptionChainResponse response, string symbol, OptionScope? scope)
@@ -437,18 +469,11 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
 
         foreach (var expiryEntry in expirations)
         {
-            // Prefer the entry-level ExpirationDate (ISO-8601, UTC). When it is absent
-            // or unparseable, fall back per-contract to LastTradeDate.
-            DateTime? entryExpiry = null;
-            if (!string.IsNullOrWhiteSpace(expiryEntry.ExpirationDate) &&
-                DateTimeOffset.TryParse(
-                    expiryEntry.ExpirationDate,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal,
-                    out var parsed))
-            {
-                entryExpiry = parsed.UtcDateTime;
-            }
+            // Prefer the entry-level ExpirationDate (Unix seconds, UTC). When absent,
+            // fall back per-contract to Expiration, then LastTradeDate.
+            DateTime? entryExpiry = expiryEntry.ExpirationDate is { } entryExpirationSeconds
+                ? DateTimeOffset.FromUnixTimeSeconds(entryExpirationSeconds).UtcDateTime
+                : null;
 
             ProcessContracts(expiryEntry.Calls, entryExpiry, OptionRight.Call, symbol, scope, now, quotes);
             ProcessContracts(expiryEntry.Puts, entryExpiry, OptionRight.Put, symbol, scope, now, quotes);

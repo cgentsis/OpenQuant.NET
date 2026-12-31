@@ -32,8 +32,8 @@ verified JSON shape (`optionChain.result[0]`):
    - `[JsonPropertyName("options")] List<YahooOptionExpiration>? Options`
 3. `YahooOptionExpiration.cs` —
    `internal sealed record YahooOptionExpiration` with:
-   - `[JsonPropertyName("expirationDate")] string? ExpirationDate` (ISO-8601,
-     e.g. `2026-12-30T00:00:00Z`)
+   - `[JsonPropertyName("expirationDate")] long? ExpirationDate` (Unix seconds,
+     e.g. `1798588800`; corrected 2026-12-31 after live verification — numeric in API)
    - `[JsonPropertyName("calls")] List<YahooOptionContract>? Calls`
    - `[JsonPropertyName("puts")] List<YahooOptionContract>? Puts`
 4. `YahooOptionContract.cs` —
@@ -45,8 +45,10 @@ verified JSON shape (`optionChain.result[0]`):
    - `lastPrice` → `double? LastPrice`
    - `bid` → `double? Bid`
    - `ask` → `double? Ask`
-   - `lastTradeDate` → `long? LastTradeDate` (unix seconds; used as a fallback
-     for the expiry if `expirationDate` is absent)
+   - `expiration` → `long? Expiration` (unix seconds; per-contract expiry field,
+     preferred fallback when entry `expirationDate` is absent)
+   - `lastTradeDate` → `long? LastTradeDate` (unix seconds of last trade; only a
+     last-resort expiry fallback when both `expirationDate` and `expiration` absent)
 5. All DTOs are `internal`, build clean under the analyzers, and deserialize
    the verified v7 JSON shape (round-trip verified by a unit test with a JSON
    constant — see Verification).

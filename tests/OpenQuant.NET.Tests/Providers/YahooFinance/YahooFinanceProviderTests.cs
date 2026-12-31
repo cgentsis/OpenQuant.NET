@@ -31,6 +31,27 @@ public class YahooFinanceProviderTests
         }
         """;
 
+    private const string SampleOptionsJson = """
+        {
+          "optionChain": {
+            "result": [{
+              "options": [{
+                "expirationDate": 1768521600,
+                "calls": [{
+                  "contractSymbol": "TEST  260116C00150000",
+                  "strike": 150.0,
+                  "lastPrice": 2.5,
+                  "bid": 2.4,
+                  "ask": 2.6
+                }],
+                "puts": []
+              }]
+            }],
+            "error": null
+          }
+        }
+        """;
+
     private const string EmptyResultJson = """
         {
           "chart": {
@@ -65,7 +86,7 @@ public class YahooFinanceProviderTests
               "strikes": [150, 170, 190, 200],
               "options": [
                 {
-                  "expirationDate": "2026-01-02T00:00:00Z",
+                  "expirationDate": 1767312000,
                   "calls": [
                     {
                       "contractSymbol": "AAPL  260102C00170000",
@@ -104,7 +125,7 @@ public class YahooFinanceProviderTests
                   ]
                 },
                 {
-                  "expirationDate": "2026-01-30T00:00:00Z",
+                  "expirationDate": 1769731200,
                   "calls": [
                     {
                       "contractSymbol": "AAPL  260130C00170000",
@@ -628,7 +649,7 @@ public class YahooFinanceProviderTests
               "strikes": [150],
               "options": [
                 {
-                  "expirationDate": "2026-01-03T00:00:00Z",
+                  "expirationDate": 1767398400,
                   "calls": [
                     {
                       "contractSymbol": "TEST  260103C00150000",
@@ -672,7 +693,7 @@ public class YahooFinanceProviderTests
               "strikes": [150],
               "options": [
                 {
-                  "expirationDate": "2026-01-03T00:00:00Z",
+                  "expirationDate": 1767398400,
                   "calls": [
                     {
                       "contractSymbol": "TEST  260103C00150000",
@@ -707,6 +728,170 @@ public class YahooFinanceProviderTests
         Assert.Equal(2.50, quote.Last);
         Assert.Null(quote.Bid);
         Assert.Null(quote.Ask);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_SendsBrowserUserAgentOnAllOptionsRequests()
+    {
+        const string optionsJson = """
+            {
+              "optionChain": {
+                "result": [{
+                  "options": [{
+                    "expirationDate": 1768521600,
+                    "calls": [{
+                      "contractSymbol": "TEST  260116C00150000",
+                      "strike": 150.0,
+                      "lastPrice": 2.5,
+                      "bid": 2.4,
+                      "ask": 2.6,
+                      "expiration": 1768521600
+                    }],
+                    "puts": []
+                  }]
+                }],
+                "error": null
+              }
+            }
+            """;
+
+        var handler = new ScriptedOptionsHandler(optionsJson);
+        using var httpClient = new HttpClient(handler);
+        httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("OpenQuant.NET/0.1.0");
+        var provider = new YahooFinanceProvider(httpClient);
+
+        var quotes = await provider.GetOptionPricesAsync("TEST");
+
+        Assert.Single(quotes);
+        Assert.Contains(handler.Requests, r => r.Url.Contains("fc.yahoo.com", StringComparison.Ordinal));
+        Assert.Contains(handler.Requests, r => r.Url.Contains("/v1/test/getcrumb", StringComparison.Ordinal));
+        Assert.Contains(handler.Requests, r => r.Url.Contains("/v7/finance/options/", StringComparison.Ordinal));
+        Assert.All(handler.Requests, r => Assert.StartsWith("Mozilla/5.0", r.UserAgent));
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_Crumb429_HonoursRetryAfterHeader()
+    {
+        var handler = new ScriptedOptionsHandler(SampleOptionsJson);
+        handler.CrumbResponses.Enqueue(() =>
+        {
+            var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            r.Headers.TryAddWithoutValidation("Retry-After", "2");
+            return r;
+        });
+        handler.CrumbResponses.Enqueue(() => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
+        });
+        using var httpClient = new HttpClient(handler);
+        var provider = new YahooFinanceProvider(httpClient);
+        var delays = CaptureDelays();
+
+        IReadOnlyList<OptionQuote> quotes;
+        try
+        {
+            quotes = await provider.GetOptionPricesAsync("TEST");
+        }
+        finally
+        {
+            Retry.DelayFunc = (delay, ct) => Task.Delay(delay, ct);
+        }
+
+        Assert.Equal(new[] { TimeSpan.FromSeconds(2) }, delays);
+        Assert.Single(quotes);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_Crumb404_IsNotRetried()
+    {
+        var handler = new ScriptedOptionsHandler(SampleOptionsJson);
+        handler.CrumbResponses.Enqueue(() => new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var httpClient = new HttpClient(handler);
+        var provider = new YahooFinanceProvider(httpClient);
+        var delays = CaptureDelays();
+
+        try
+        {
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => provider.GetOptionPricesAsync("TEST"));
+        }
+        finally
+        {
+            Retry.DelayFunc = (delay, ct) => Task.Delay(delay, ct);
+        }
+
+        Assert.Empty(delays);
+        Assert.Single(handler.Requests, r => r.Url.Contains("/v1/test/getcrumb", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_Crumb401_RefreshesCookieAndRetriesOnce()
+    {
+        var handler = new ScriptedOptionsHandler(SampleOptionsJson);
+        handler.CrumbResponses.Enqueue(() => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        handler.CrumbResponses.Enqueue(() => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
+        });
+        using var httpClient = new HttpClient(handler);
+        var provider = new YahooFinanceProvider(httpClient);
+
+        var quotes = await provider.GetOptionPricesAsync("TEST");
+
+        Assert.Single(quotes);
+        Assert.Equal(2, handler.Requests.Count(r => r.Url.Contains("/v1/test/getcrumb", StringComparison.Ordinal)));
+        Assert.Equal(2, handler.Requests.Count(r => r.Url.Contains("fc.yahoo.com", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_CustomBaseUriPort_IsPreservedInUrls()
+    {
+        var handler = new ScriptedOptionsHandler(SampleOptionsJson);
+        using var httpClient = new HttpClient(handler);
+        var provider = new YahooFinanceProvider(httpClient, new Uri("https://localhost:8443/v8/finance/chart"));
+
+        var quotes = await provider.GetOptionPricesAsync("TEST");
+
+        Assert.Single(quotes);
+        Assert.Contains(handler.Requests, r => r.Url.Contains("localhost:8443/v1/test/getcrumb", StringComparison.Ordinal));
+        Assert.Contains(handler.Requests, r => r.Url.Contains("localhost:8443/v7/finance/options/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_ContractExpirationPreferredOverLastTradeDate()
+    {
+        const string optionsJson = """
+            {
+              "optionChain": {
+                "result": [{
+                  "options": [{
+                    "calls": [{
+                      "contractSymbol": "TEST  260116C00150000",
+                      "strike": 150.0,
+                      "lastPrice": 2.5,
+                      "bid": 2.4,
+                      "ask": 2.6,
+                      "expiration": 1768521600,
+                      "lastTradeDate": 1766275200
+                    }],
+                    "puts": []
+                  }]
+                }],
+                "error": null
+              }
+            }
+            """;
+
+        var handler = new ScriptedOptionsHandler(optionsJson);
+        using var httpClient = new HttpClient(handler);
+        var provider = new YahooFinanceProvider(httpClient);
+        provider.Now = () => new DateTime(2025, 12, 30, 0, 0, 0, DateTimeKind.Unspecified);
+
+        var unscoped = await provider.GetOptionPricesAsync("TEST");
+        var scoped = await provider.GetOptionPricesAsync("TEST", new OptionScope { MinExpiryDays = 17, MaxExpiryDays = 17 });
+
+        Assert.Single(unscoped);
+        Assert.Equal(new DateTime(2026, 1, 16, 0, 0, 0, DateTimeKind.Utc), unscoped[0].Expiry);
+        Assert.Single(scoped);
     }
 
     private static HttpClient CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
@@ -847,5 +1032,63 @@ public class YahooFinanceProviderTests
         }
 
         private sealed record OptionsResponseConfig(HttpStatusCode status, Dictionary<string, string>? headers);
+    }
+
+    /// <summary>
+    /// Routes cookie, crumb, and options requests and records each request's URL and User-Agent.
+    /// </summary>
+    private sealed class ScriptedOptionsHandler : HttpMessageHandler
+    {
+        private readonly string _optionsJson;
+
+        public ScriptedOptionsHandler(string optionsJson)
+        {
+            _optionsJson = optionsJson;
+        }
+
+        public Queue<Func<HttpResponseMessage>> CrumbResponses { get; } = new();
+
+        public Queue<Func<HttpResponseMessage>> OptionsResponses { get; } = new();
+
+        public List<(string Url, string? UserAgent)> Requests { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            var userAgent = request.Headers.TryGetValues("User-Agent", out var values)
+                ? string.Join(" ", values)
+                : null;
+            Requests.Add((url, userAgent));
+
+            if (url.Contains("fc.yahoo.com", StringComparison.Ordinal))
+            {
+                var cookieResponse = new HttpResponseMessage(HttpStatusCode.NotFound);
+                cookieResponse.Headers.TryAddWithoutValidation("Set-Cookie", "A=1; path=/; HttpOnly");
+                return Task.FromResult(cookieResponse);
+            }
+
+            if (url.Contains("/v1/test/getcrumb", StringComparison.Ordinal))
+            {
+                if (CrumbResponses.Count > 0)
+                {
+                    return Task.FromResult(CrumbResponses.Dequeue()());
+                }
+
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
+                });
+            }
+
+            if (OptionsResponses.Count > 0)
+            {
+                return Task.FromResult(OptionsResponses.Dequeue()());
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(_optionsJson, Encoding.UTF8, "application/json"),
+            });
+        }
     }
 }

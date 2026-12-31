@@ -165,15 +165,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         Console.Error.WriteLine($"[IB] error id={id} code={errorCode}: {errorMsg}");
 
-        // Error code 2104 means "No contract data" for contractDetails — treat it as
-        // a successful completion with an empty list. This MUST happen before the
-        // IsInformational check because 2104 falls in the 2100-2199 informational range.
-        if (errorCode == 2104 && id > 0)
-        {
-            CompleteContractDetailsEmpty(id);
-            return;
-        }
-
         // IB emits farm/market-data notices with a non-positive id while requests are in flight.
         // Failing those requests would turn healthy queries into spurious errors.
         if (IsInformational(errorCode))
@@ -181,7 +172,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             return;
         }
 
-        var exception = new InvalidOperationException($"IB error {errorCode}: {errorMsg}");
+        var exception = new IbApiErrorException(errorCode, errorMsg);
 
         lock (_lock)
         {
@@ -755,6 +746,16 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 return;
             }
 
+            // The empty-collections callback signals the end of the parameter list.
+            // Complete before adding the sentinel so the caller does not see a
+            // spurious parameter with empty collections.
+            if (expirations.Count == 0 && strikes.Count == 0)
+            {
+                _optionParameters.Remove(reqId, out _);
+                state.Completion.TrySetResult(state.Parameters.ToArray().AsReadOnly());
+                return;
+            }
+
             state.Parameters.Add(new OptionParameter(
                 exchange,
                 underlyingConId,
@@ -762,12 +763,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 multiplier,
                 expirations.ToList(),
                 strikes.Select(s => s.ToString(CultureInfo.InvariantCulture)).ToList()));
-
-            if (expirations.Count == 0 && strikes.Count == 0)
-            {
-                _optionParameters.Remove(reqId, out _);
-                state.Completion.TrySetResult(state.Parameters);
-            }
         }
     }
 
@@ -778,7 +773,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         {
             if (_optionParameters.Remove(reqId, out OptionParameterState? state))
             {
-                state.Completion.TrySetResult(state.Parameters);
+                state.Completion.TrySetResult(state.Parameters.ToArray().AsReadOnly());
             }
         }
     }
@@ -1288,7 +1283,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <param name="errorCode">The IB error code.</param>
     /// <returns><c>true</c> when the code only needs to be logged.</returns>
     private static bool IsInformational(int errorCode) =>
-        (errorCode >= 2100 && errorCode < 2200) || errorCode is 2104 or 10167 or 10168 or 10197;
+        (errorCode >= 2100 && errorCode < 2200) || errorCode is 10167 or 10168 or 10197;
 
     /// <summary>
     /// Determines whether a callback belongs to the requested account scope.
@@ -1682,23 +1677,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
         state.Completion.TrySetException(exception);
         return true;
-    }
-
-    /// <summary>
-    /// Completes a contract-details request with an empty list when error 2104 arrives.
-    /// Acquires <see cref="_lock"/> itself; callers must not hold it.
-    /// </summary>
-    /// <param name="reqId">The request identifier.</param>
-    private void CompleteContractDetailsEmpty(int reqId)
-    {
-        lock (_lock)
-        {
-            if (_contractDetails.Remove(reqId, out ContractDetailsState? state))
-            {
-                CancelContractDetailsGraceTimer(state);
-                state.Completion.TrySetResult(Array.Empty<ContractDetails>());
-            }
-        }
     }
 
     /// <summary>

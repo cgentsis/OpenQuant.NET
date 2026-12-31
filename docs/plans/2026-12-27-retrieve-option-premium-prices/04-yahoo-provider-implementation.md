@@ -14,6 +14,8 @@ single response in memory).
 
 ## Acceptance criteria
 
+> Post-review note (2026-12-31): Yahoo requires a browser User-Agent on cookie/crumb/options requests (otherwise HTTP 429), and entry-level expirationDate is numeric (Unix seconds), with per-contract expiry in "expiration". Both are now implemented.
+
 1. `YahooFinanceProvider` declares `: IMarketDataProvider, IOptionsProvider`.
 2. Constructor: the existing `(HttpClient httpClient, Uri? baseUri = null)`
    ctor is preserved and gains one optional trailing parameter:
@@ -45,8 +47,7 @@ single response in memory).
        otherwise.
    - **Scope filter (in memory):** from `optionChain.result[0].options[]`,
      for each expiry entry: compute DTE = `(expiryDate.Date - now.Date).Days`
-     (use `ExpirationDate` parsed as UTC; fall back to `LastTradeDate` unix
-     seconds if the string is absent), keep the expiry when
+      (entry-level `ExpirationDate` Unix seconds; when absent, per-contract `Expiration` Unix seconds, then last-resort `LastTradeDate`), keep the expiry when
      `MinExpiryDays`/`MaxExpiryDays` (both inclusive) allow it (null bound =
      unbounded); within kept expiries, keep calls when
      `scope.Right.HasFlag(OptionRights.Calls)` and puts when

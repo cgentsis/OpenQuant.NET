@@ -75,19 +75,23 @@ New (2026-12-27 plan):
 
 - `Dto/` gains option-chain DTOs for the v7 endpoint
   (`/v7/finance/options/{symbol}`): response → `optionChain.result[0]` →
-  `options[]` (per expiry, with `calls[]`/`puts[]`) → per-contract fields
-  (`contractSymbol`, `strike`, `expirationDate`, `bid`, `ask`, `lastPrice`).
+  `options[]` (per expiry, with `calls[]`/`puts[]`). Live-verified schema
+  (2026-12-31): entry `expirationDate` is a Unix seconds integer (`long?`),
+  per-contract expiry is `"expiration"` (`long?`), and `lastTradeDate` is the
+  last-trade timestamp (last-resort expiry fallback only). Other fields:
+  `contractSymbol`, `strike`, `bid`, `ask`, `lastPrice`.
 - `YahooFinanceProvider` implements `IOptionsProvider`. Auth flow: cookie from
   `fc.yahoo.com`, crumb from `/v1/test/getcrumb`, then
-  `GET /v7/finance/options/{symbol}?crumb={crumb}`; crumb refreshed on 401. The
-  `OptionScope` is applied as an in-memory filter on the single response. Days-to-
-  expiry is computed against an injectable clock (internal, default
-  `DateTime.UtcNow`) so unit tests are deterministic. Non-success responses are
-  thrown as an internal `OptionsRequestException` (an `HttpRequestException`
-  subclass) that carries the failed `HttpResponseMessage`, so the retry policy
-  can inspect the status and the `Retry-After` header (`.NET 11`'s
-  `HttpRequestException` no longer exposes the response). Results are sorted
-  with the shared `OptionQuoteComparer` before return.
+  `GET /v7/finance/options/{symbol}?crumb={crumb}`; crumb refreshed on 401 (both
+  on options 401 and on crumb 401). Cookie, crumb, and options requests send a
+  browser `User-Agent` header per request — verified live: Yahoo returns 429 to
+  missing or non-browser User-Agents (e.g. `OpenQuant.NET/0.1.0`) on crumb/options
+  endpoints and 200 to a browser UA. Non-success crumb and options responses throw
+  `OptionsRequestException` (an `HttpRequestException` subclass) so status and
+  `Retry-After` are preserved (`.NET 11` `HttpRequestException` has no `Response`
+  property). The `OptionScope` is applied as an in-memory filter on the single
+  response; DTE uses the injectable clock (internal, default `DateTime.UtcNow`)
+  and shared `ExpiryDays`. Results are sorted with `OptionQuoteComparer`.
 
 ### Interactive Brokers (`src/OpenQuant.NET/Providers/InteractiveBrokers/`)
 
@@ -118,7 +122,8 @@ New (2026-12-27 plan):
 - `IInteractiveBrokersClient` / `InteractiveBrokersClient` gain
   `GetOptionPricesAsync(IbConnectionInfo, string symbol, OptionScope?, CancellationToken)`.
   Flow: `reqSecDefOptParams` (trading rules) → `reqContractDetails` with a partial
-  option contract (empty expiry) per parameter, sequentially, to enumerate all
+  option contract (empty expiry, currency left as wildcard for non-USD support)
+  per parameter, sequentially, to enumerate all
   option contracts → apply the scope (DTE window, strike range, side) → per
   in-scope contract a `reqMktData` snapshot (snapshot flag `true`, bounded
   parallelism via an internal `MaxConcurrentSnapshots` property, default 8) →
@@ -130,7 +135,9 @@ New (2026-12-27 plan):
   (expiry → strike → right) before return. The whole sequence runs under the
   shared retry helper;
   a single failed snapshot skips that contract (console log) instead of failing
-  the call. `InteractiveBrokersClient` is unsealed with `internal virtual`
+  the call. TWS error `200` on `reqSecDefOptParams` returns an empty result without
+  retry; error `200` on a parameter's `reqContractDetails` skips that parameter
+  without error logging. `InteractiveBrokersClient` is unsealed with `internal virtual`
   request primitives (`EnsureConnectedAsync`, `RequestOptionParametersAsync`,
   `RequestOptionContractDetailsAsync`, `RequestOptionSnapshotAsync`) as the
   unit-test seam — the `EClientSocket` request methods are non-virtual on
@@ -145,8 +152,11 @@ New (2026-12-27 plan):
     callback kept as a fallback;
   - contract-details: `contractDetails(int, ContractDetails)` completed
     deterministically by `contractDetailsEnd(int)` (which cancels the grace
-    timer), with the 1500 ms silence grace (reset per callback) and the
-    `error` 2104 → empty-list path kept as fallbacks;
+    timer), with the 1500 ms silence grace (reset per callback) kept as a
+    fallback; TWS `error` code `200` ("No security definition has been found")
+    fails the request with `IbApiErrorException` (an `InvalidOperationException`
+    subclass carrying `ErrorCode`). `2104` ("Market data farm connection is OK")
+    is an informational notice and is ignored;
   - snapshot-market-data: `tickPrice(int, int, double, TickAttrib)` (BID/ASK/
     LAST) completed when all three fields arrive, by `tickSnapshotEnd(int)`
     (this package has no `mktDataEnd`), or after the 5000 ms wait timeout.
@@ -184,6 +194,8 @@ the calendar-day difference between the current date and the expiry date
   failures; transient failures are retried per the policy above.
 - IB API errors surface through the `error` callback and are translated into
   exceptions by `EWrapperImpl` / the client.
+- `IbApiErrorException` (internal `InvalidOperationException` subclass) carries
+  the TWS `ErrorCode`; error `200` is non-transient (never retried).
 - A missing option tick (IB) or missing JSON field (Yahoo) is represented as
   `null` in `OptionQuote`, not an exception.
 
@@ -246,3 +258,17 @@ re-verified after the council ordering fix.
   null-safe right check); three vacuous `Assert.True(true)` tests replaced
   with real assertions; README updated with the option feature. See
   `docs/reviews/code.md` (gitignored local report).
+- **2026-12-31** — Personal-review fix batch: (1) root-caused the long-standing
+  live Yahoo options 429s — they were caused by missing/non-browser `User-Agent`
+  on cookie/crumb/options requests (proven by controlled curl tests), fixed with a
+  per-request browser UA, and fixed a real DTO schema mismatch (`options[]`
+  `expirationDate` is Unix seconds integer; per-contract expiry field is
+  `"expiration"`); crumb non-2xx now throws `OptionsRequestException` (status +
+  `Retry-After` honoured) with single 401 cookie refresh. Live Yahoo integration
+  tests now pass. (2) Removed wrong IB `error` 2104 special case (2104 is an
+  informational farm notice); `IbApiErrorException` now carries TWS `ErrorCode`,
+  and error `200` returns an empty list on `reqSecDefOptParams` without retry and
+  skips parameters on `reqContractDetails`. (3) IB partial contract no longer
+  hardcodes `Currency = "USD"` (wildcard). (4) Excluded empty-collections sentinel
+  from `OptionParameter` results. (5) Overflow-safe retry delay computation.
+  Full suite verified: 435 passed / 0 failed / 20 skipped (opt-in IB).

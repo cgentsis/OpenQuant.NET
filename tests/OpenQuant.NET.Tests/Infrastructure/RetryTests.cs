@@ -445,6 +445,80 @@ public sealed class RetryTests
         Assert.Equal(5, options.MaxRetries); // original unchanged
     }
 
+    [Fact]
+    public async Task ComputeDelay_Overflow_CapsToMaxDelay()
+    {
+        var delays = CaptureDelays();
+        var attemptCount = 0;
+        var options = new RetryOptions
+        {
+            MaxRetries = 4,
+            BaseDelay = TimeSpan.FromDays(10),
+            BackoffMultiplier = 1e10,
+            MaxDelay = TimeSpan.FromSeconds(10),
+        };
+
+        int result;
+        try
+        {
+            result = await Retry.RunAsync<int>(
+                _ =>
+                {
+                    attemptCount++;
+                    if (attemptCount < 3)
+                    {
+                        throw new InvalidOperationException("transient");
+                    }
+
+                    return Task.FromResult(42);
+                },
+                ex => ex is InvalidOperationException,
+                options,
+                cancellationToken: default);
+        }
+        finally
+        {
+            Retry.DelayFunc = (delay, ct) => Task.Delay(delay, ct);
+        }
+
+        Assert.Equal(42, result);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10) }, delays);
+    }
+
+    [Fact]
+    public async Task ComputeDelay_UncappedOverflow_ReturnsFiniteTaskDelaySafeValue()
+    {
+        var delays = CaptureDelays();
+        var options = new RetryOptions
+        {
+            MaxRetries = 2,
+            BaseDelay = TimeSpan.FromDays(100),
+            BackoffMultiplier = 1e12,
+            MaxDelay = null,
+        };
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Retry.RunAsync<int>(
+                    _ => Task.FromException<int>(new InvalidOperationException("transient")),
+                    ex => ex is InvalidOperationException,
+                    options,
+                    cancellationToken: default));
+        }
+        finally
+        {
+            Retry.DelayFunc = (delay, ct) => Task.Delay(delay, ct);
+        }
+
+        Assert.Equal(2, delays.Count);
+        Assert.All(delays, d =>
+        {
+            Assert.True(d > TimeSpan.Zero);
+            Assert.True(d <= TimeSpan.FromMilliseconds(int.MaxValue - 1L), $"Delay {d} must be accepted by Task.Delay.");
+        });
+    }
+
     private static List<TimeSpan> CaptureDelays()
     {
         var delays = new List<TimeSpan>();
