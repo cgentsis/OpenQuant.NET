@@ -616,6 +616,99 @@ public class YahooFinanceProviderTests
         Assert.Equal(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), quote.Expiry);
     }
 
+    [Fact]
+    public async Task GetOptionPricesAsync_AllNullPrices_FiltersOutContract()
+    {
+        var optionsJson = """
+        {
+          "optionChain": {
+            "result": [{
+              "underlyingSymbol": "TEST",
+              "expirationDates": [1767312000],
+              "strikes": [150],
+              "options": [
+                {
+                  "expirationDate": "2026-01-03T00:00:00Z",
+                  "calls": [
+                    {
+                      "contractSymbol": "TEST  260103C00150000",
+                      "strike": 150.0,
+                      "lastPrice": null,
+                      "bid": null,
+                      "ask": null,
+                      "lastTradeDate": 1735689600
+                    }
+                  ],
+                  "puts": []
+                }
+              ]
+            }],
+            "error": null
+          }
+        }
+        """;
+
+        var handler = new RoutingHttpMessageHandler(optionsJson);
+        handler.SetFirstOptionsResponse(HttpStatusCode.OK, new Dictionary<string, string> { { "Set-Cookie", "A=1" } });
+        using var client = new HttpClient(handler);
+
+        var provider = new YahooFinanceProvider(client);
+
+        var quotes = await provider.GetOptionPricesAsync("TEST");
+
+        // All-null prices should be filtered out.
+        Assert.Empty(quotes);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_PartialNullPrices_KeepsContract()
+    {
+        var optionsJson = """
+        {
+          "optionChain": {
+            "result": [{
+              "underlyingSymbol": "TEST",
+              "expirationDates": [1767312000],
+              "strikes": [150],
+              "options": [
+                {
+                  "expirationDate": "2026-01-03T00:00:00Z",
+                  "calls": [
+                    {
+                      "contractSymbol": "TEST  260103C00150000",
+                      "strike": 150.0,
+                      "lastPrice": 2.50,
+                      "bid": null,
+                      "ask": null,
+                      "lastTradeDate": 1735689600
+                    }
+                  ],
+                  "puts": []
+                }
+              ]
+            }],
+            "error": null
+          }
+        }
+        """;
+
+        var handler = new RoutingHttpMessageHandler(optionsJson);
+        handler.SetFirstOptionsResponse(HttpStatusCode.OK, new Dictionary<string, string> { { "Set-Cookie", "A=1" } });
+        using var client = new HttpClient(handler);
+
+        var provider = new YahooFinanceProvider(client);
+
+        var quotes = await provider.GetOptionPricesAsync("TEST");
+
+        // At least one non-null price keeps the contract.
+        Assert.Single(quotes);
+        var quote = quotes[0];
+        Assert.Equal("TEST", quote.Symbol);
+        Assert.Equal(2.50, quote.Last);
+        Assert.Null(quote.Bid);
+        Assert.Null(quote.Ask);
+    }
+
     private static HttpClient CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
     {
         var handler = new FakeHttpMessageHandler(json, status);

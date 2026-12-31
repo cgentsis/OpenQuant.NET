@@ -807,7 +807,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             if (_contractDetails.Remove(reqId, out ContractDetailsState? state))
             {
                 CancelContractDetailsGraceTimer(state);
-                state.Completion.TrySetResult(state.Details.AsReadOnly());
+                state.Completion.TrySetResult(state.Details.ToArray().AsReadOnly());
             }
         }
     }
@@ -1161,6 +1161,8 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             }
 
             var state = new ContractDetailsState();
+            state.GraceDurationMs = ContractDetailsGraceDurationMs;
+            state.RequestId = reqId;
             _contractDetails[reqId] = state;
             StartContractDetailsGraceTimer(state);
             return state.Completion.Task;
@@ -1740,19 +1742,20 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Callers must hold <see cref="_lock"/>.
     /// </summary>
     /// <param name="state">The pending contract-details state.</param>
-    private static void StartContractDetailsGraceTimer(ContractDetailsState state)
+    private void StartContractDetailsGraceTimer(ContractDetailsState state)
     {
         state.Timer = new Timer(
-            static state =>
+            state =>
             {
                 var s = (ContractDetailsState)state!;
-                lock (s.Lock)
+                lock (_lock)
                 {
                     if (s.Timer is not null && !s.Completion.Task.IsCompleted)
                     {
                         s.Timer.Dispose();
                         s.Timer = null;
-                        s.Completion.TrySetResult(s.Details.AsReadOnly());
+                        _contractDetails.Remove(s.RequestId, out _);
+                        s.Completion.TrySetResult(s.Details.ToArray().AsReadOnly());
                     }
                 }
             },
@@ -1766,9 +1769,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Callers must hold <see cref="_lock"/>.
     /// </summary>
     /// <param name="state">The pending contract-details state.</param>
-    private static void ResetContractDetailsGraceTimer(ContractDetailsState state)
+    private void ResetContractDetailsGraceTimer(ContractDetailsState state)
     {
-        lock (state.Lock)
+        lock (_lock)
         {
             if (state.Timer is not null)
             {
@@ -1782,9 +1785,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Callers must hold <see cref="_lock"/>.
     /// </summary>
     /// <param name="state">The pending contract-details state.</param>
-    private static void CancelContractDetailsGraceTimer(ContractDetailsState state)
+    private void CancelContractDetailsGraceTimer(ContractDetailsState state)
     {
-        lock (state.Lock)
+        lock (_lock)
         {
             state.Timer?.Dispose();
             state.Timer = null;
@@ -1796,13 +1799,13 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Callers must hold <see cref="_lock"/>.
     /// </summary>
     /// <param name="state">The pending snapshot market-data state.</param>
-    private static void StartSnapshotMarketDataTimeout(MarketDataState state)
+    private void StartSnapshotMarketDataTimeout(MarketDataState state)
     {
         state.Timer = new Timer(
-            static state =>
+            state =>
             {
                 var s = (MarketDataState)state!;
-                lock (s.Lock)
+                lock (_lock)
                 {
                     if (s.Timer is not null && !s.Completion.Task.IsCompleted)
                     {
@@ -1822,9 +1825,9 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// Callers must hold <see cref="_lock"/>.
     /// </summary>
     /// <param name="state">The pending snapshot market-data state.</param>
-    private static void CancelSnapshotMarketDataTimeout(MarketDataState state)
+    private void CancelSnapshotMarketDataTimeout(MarketDataState state)
     {
-        lock (state.Lock)
+        lock (_lock)
         {
             state.Timer?.Dispose();
             state.Timer = null;
@@ -2025,8 +2028,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         public ContractDetailsState()
         {
             Completion = new TaskCompletionSource<IReadOnlyList<ContractDetails>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Lock = new();
-            GraceDurationMs = 1500;
         }
 
         public TaskCompletionSource<IReadOnlyList<ContractDetails>> Completion { get; }
@@ -2034,14 +2035,14 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         public List<ContractDetails> Details { get; } = new();
 
         /// <summary>
+        /// Gets or sets the request identifier for this pending contract-details request.
+        /// </summary>
+        public int RequestId { get; set; }
+
+        /// <summary>
         /// Gets or sets the configured grace duration in milliseconds.
         /// </summary>
         public int GraceDurationMs { get; set; }
-
-        /// <summary>
-        /// Gets the synchronization lock for timer access.
-        /// </summary>
-        public Lock Lock { get; }
 
         /// <summary>
         /// Gets or sets the silence grace timer.
@@ -2057,7 +2058,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         public MarketDataState()
         {
             Completion = new TaskCompletionSource<OptionSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Lock = new();
             TimeoutDurationMs = 5000;
         }
 
@@ -2082,11 +2082,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         /// Gets or sets the configured timeout duration in milliseconds.
         /// </summary>
         public int TimeoutDurationMs { get; set; }
-
-        /// <summary>
-        /// Gets the synchronization lock for timer access.
-        /// </summary>
-        public Lock Lock { get; }
 
         /// <summary>
         /// Gets or sets the snapshot timeout timer.

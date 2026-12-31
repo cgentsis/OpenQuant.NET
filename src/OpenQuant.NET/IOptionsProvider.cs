@@ -6,7 +6,8 @@ namespace OpenQuant;
 
 /// <summary>
 /// Defines the contract for an option premium provider that retrieves a snapshot of
-/// option chain prices.
+/// option chain prices. Contracts where all three prices (bid, ask, last) are null
+/// are omitted from the result.
 /// </summary>
 public interface IOptionsProvider
 {

@@ -47,7 +47,7 @@ New (2026-12-27 plan):
 - `OptionQuote` — flat public record: `Symbol`, `ContractId` (provider-specific:
   Yahoo `contractSymbol`, IB `conId`), `Strike`, `Expiry`, `Right`
   (`OptionRight`), `Bid`/`Ask`/`Last` (`double?`; a missing tick is `null`, never a
-  fabricated zero).
+  fabricated zero). Contracts where all three prices are null are omitted from results.
 - `OptionRight` — `Call` / `Put`.
 - `OptionRights` — `[Flags]` enum: `None = 0`, `Calls = 1`, `Puts = 2`,
   `All = Calls | Puts`.

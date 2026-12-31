@@ -280,6 +280,12 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
                 continue;
             }
 
+            // Skip contracts where bid, ask, AND last are all null.
+            if (contract.Bid is null && contract.Ask is null && contract.LastPrice is null)
+            {
+                continue;
+            }
+
             quotes.Add(new OptionQuote(
                 symbol,
                 contract.ContractSymbol,
@@ -394,7 +400,9 @@ public sealed class YahooFinanceProvider : IMarketDataProvider, IOptionsProvider
     {
         // The cookie request is expected to return 404; the point is the Set-Cookie header.
         using var request = new HttpRequestMessage(HttpMethod.Get, CookieUrl);
-        await _httpClient.SendAsync(request, token).ConfigureAwait(false);
+        using var response = await _httpClient.SendAsync(request, token).ConfigureAwait(false);
+
+        // Cookie is set via Set-Cookie header; response body is expected to be empty/404.
     }
 
     private async Task<string> GetCrumbAsync(Uri host, CancellationToken token)

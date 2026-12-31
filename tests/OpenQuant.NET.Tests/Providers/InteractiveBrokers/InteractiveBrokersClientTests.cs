@@ -390,6 +390,96 @@ public class InteractiveBrokersClientTests
         Assert.Equal("9001", quotes[0].ContractId);
     }
 
+    [Fact]
+    public async Task GetOptionPricesAsync_AllNullPrices_FiltersOutContract()
+    {
+        var details = new[]
+        {
+            CreateDetails(10001, 100, "C", "20260102"),
+        };
+
+        using var client = CreateFakeClient(details, _ => Task.FromResult(new OptionSnapshot(null, null, null)));
+        client.Now = () => PinnedNow;
+
+        IReadOnlyList<OptionQuote> quotes = await client.GetOptionPricesAsync(DummyConnection, "AAPL", null);
+
+        // All-null prices should be filtered out.
+        Assert.Empty(quotes);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_PartialNullPrices_KeepsContract()
+    {
+        var details = new[]
+        {
+            CreateDetails(10002, 100, "C", "20260102"),
+        };
+
+        using var client = CreateFakeClient(details, _ => Task.FromResult(new OptionSnapshot(1.5, null, 1.25)));
+        client.Now = () => PinnedNow;
+
+        IReadOnlyList<OptionQuote> quotes = await client.GetOptionPricesAsync(DummyConnection, "AAPL", null);
+
+        // At least one non-null price keeps the contract.
+        Assert.Single(quotes);
+        Assert.Equal("10002", quotes[0].ContractId);
+        Assert.Equal(1.5, quotes[0].Bid);
+        Assert.Null(quotes[0].Ask);
+        Assert.Equal(1.25, quotes[0].Last);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_MixedNullAndValid_OnlyReturnsValid()
+    {
+        var details = new[]
+        {
+            CreateDetails(10003, 100, "C", "20260102"),
+            CreateDetails(10004, 105, "P", "20260102"),
+            CreateDetails(10005, 110, "C", "20260102"),
+        };
+
+        using var client = CreateFakeClient(
+            details,
+            reqId =>
+            {
+                var snapshot = reqId switch
+                {
+                    10003 => new OptionSnapshot(1.5, 1.6, 1.55),  // valid (contract 10003)
+                    10004 => new OptionSnapshot(null, null, null),  // all null (contract 10004)
+                    10005 => new OptionSnapshot(2.0, 2.1, 2.05),  // valid (contract 10005)
+                    _ => throw new InvalidOperationException(),
+                };
+                return Task.FromResult(snapshot);
+            });
+        client.Now = () => PinnedNow;
+
+        IReadOnlyList<OptionQuote> quotes = await client.GetOptionPricesAsync(DummyConnection, "AAPL", null);
+
+        // The all-null contract (10004) should be filtered out.
+        Assert.Equal(2, quotes.Count);
+        Assert.Equal("10003", quotes[0].ContractId);
+        Assert.Equal("10005", quotes[1].ContractId);
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_ContractDetailsFailure_SkipsAllAndReturnsEmpty()
+    {
+        var parameters = new[]
+        {
+            new OptionParameter("SMART", 500, "AAPL", "100", Array.Empty<string>(), Array.Empty<string>()),
+            new OptionParameter("SMART", 500, "AAPL", "200", Array.Empty<string>(), Array.Empty<string>()),
+        };
+
+        using var client = new FakeIbClientWithFailingDetails(
+            (_, _) => Task.FromResult<IReadOnlyList<OptionParameter>>(parameters),
+            (_, contract, _) => throw new InvalidOperationException("details failed"));
+        client.Now = () => PinnedNow;
+
+        IReadOnlyList<OptionQuote> quotes = await client.GetOptionPricesAsync(DummyConnection, "AAPL", null);
+
+        Assert.Empty(quotes);
+    }
+
     private static ContractDetails CreateDetails(int conId, double strike, string? right, string expiry)
     {
         return new ContractDetails
@@ -494,6 +584,45 @@ public class InteractiveBrokersClientTests
             CancellationToken cancellationToken)
         {
             SnapshotRequestCount++;
+            return _snapshot(reqId, contract, cancellationToken);
+        }
+    }
+
+    private sealed class FakeIbClientWithFailingDetails : InteractiveBrokersClient
+    {
+        private readonly Func<string, CancellationToken, Task<IReadOnlyList<OptionParameter>>> _optionParameters;
+        private readonly Func<int, Contract, CancellationToken, Task<OptionSnapshot>> _snapshot;
+
+        public FakeIbClientWithFailingDetails(
+            Func<string, CancellationToken, Task<IReadOnlyList<OptionParameter>>> optionParameters,
+            Func<int, Contract, CancellationToken, Task<OptionSnapshot>> snapshot)
+        {
+            _optionParameters = optionParameters;
+            _snapshot = snapshot;
+        }
+
+        internal override Task EnsureConnectedAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+
+        internal override Task<IReadOnlyList<OptionParameter>> RequestOptionParametersAsync(
+            string symbol,
+            CancellationToken cancellationToken)
+        {
+            return _optionParameters(symbol, cancellationToken);
+        }
+
+        internal override Task<IReadOnlyList<ContractDetails>> RequestOptionContractDetailsAsync(
+            Contract contract,
+            CancellationToken cancellationToken)
+        {
+            throw new InvalidOperationException("details failed");
+        }
+
+        internal override Task<OptionSnapshot> RequestOptionSnapshotAsync(
+            int reqId,
+            Contract contract,
+            CancellationToken cancellationToken)
+        {
             return _snapshot(reqId, contract, cancellationToken);
         }
     }

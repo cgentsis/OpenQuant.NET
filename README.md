@@ -280,7 +280,7 @@ var quotes = await options.GetOptionPricesAsync("AAPL", scope);
 
 - **Scope semantics:** `MinStrike`/`MaxStrike` are inclusive strike bounds; `MinExpiryDays`/`MaxExpiryDays` are inclusive days-to-expiry (calendar-day difference between today and expiry; time-of-day is ignored, 0 = expires today). A specific expiry is selected by setting `MinExpiryDays == MaxExpiryDays`. Omitting the scope (or passing `null`) returns all expiries, all strikes, and both sides.
 - **Result ordering:** expiry ascending, then strike ascending, then right (`Call` before `Put`).
-- **Null values:** `Bid`, `Ask`, and `Last` may be `null` when the source does not have a price.
+- **Null values:** `Bid`, `Ask`, and `Last` may be `null` when the source does not have a price. Contracts where all three are null are omitted from the result.
 - **ContractId:** differs per provider — Yahoo returns the `contractSymbol` string; Interactive Brokers returns the `conId` as a string.
 - **Legacy constructor note:** the legacy `InteractiveBrokersProvider(IInteractiveBrokersClient)` constructor does not support options; calling `GetOptionPricesAsync` on it throws `InvalidOperationException`.
 

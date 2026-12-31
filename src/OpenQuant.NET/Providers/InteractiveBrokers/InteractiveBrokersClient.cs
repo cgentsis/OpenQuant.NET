@@ -298,6 +298,9 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
                 // Each parameter represents one exchange/trading-class combination.
                 var allDetails = new List<ContractDetails>();
 
+                // S3267 false positive: requests must be issued sequentially (one awaited request
+                // per parameter with per-parameter error handling), not batched via LINQ Select.
+#pragma warning disable S3267
                 foreach (var param in parameters)
                 {
                     var partialContract = new Contract
@@ -317,14 +320,16 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
                     {
                         throw;
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-                        // Non-cancellation failure — skip this parameter's details.
+                        // Non-cancellation failure — log and skip this parameter's details.
+                        await Console.Error.WriteLineAsync($"[IB] contract details failed for {param.exchange}: {ex.Message}", cancellationToken).ConfigureAwait(false);
                         continue;
                     }
 
                     allDetails.AddRange(details);
                 }
+#pragma warning restore S3267
 
                 if (allDetails.Count == 0)
                 {
@@ -463,7 +468,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IDisposable
                 foreach (var task in quoteTasks)
                 {
                     var quote = await task.ConfigureAwait(false);
-                    if (quote is not null)
+                    if (quote is not null && (quote.Bid is not null || quote.Ask is not null || quote.Last is not null))
                     {
                         results.Add(quote);
                     }
