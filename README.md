@@ -83,7 +83,7 @@ Set `enabled` to `true` and point it at a running TWS or IB Gateway instance:
 | `enabled` | `false` | Must be `true` for the tests to run. |
 | `host` | `127.0.0.1` | TWS or IB Gateway host. |
 | `port` | `4002` | IB Gateway paper `4002`, IB Gateway live `4001`, TWS paper `7497`, TWS live `7496`. |
-| `clientId` | `11` | API client id. The reconnect test also uses `clientId + 1` and `clientId + 2`. |
+| `clientId` | `11` | API client id. Tests also use `clientId + 1`, `clientId + 2`, `clientId + 5` (shared option provider), and `clientId + 20`..`+41` (option tests). |
 | `accountId` | `null` | Optional account id; `null` uses the logged-in account. |
 | `connectTimeoutSeconds` | `10` | Socket handshake timeout. |
 | `requestTimeoutSeconds` | `30` | Per-request timeout; a timeout fails the test instead of hanging. |
@@ -282,6 +282,8 @@ var quotes = await options.GetOptionPricesAsync("AAPL", scope);
 - **Result ordering:** expiry ascending, then strike ascending, then right (`Call` before `Put`).
 - **Null values:** `Bid`, `Ask`, and `Last` may be `null` when the source does not have a price. Contracts where all three are null are omitted from the result.
 - **ContractId:** differs per provider — Yahoo returns the `contractSymbol` string; Interactive Brokers returns the `conId` as a string.
+- **Interactive Brokers market-data mode:** by default IB snapshots use TWS's configured market-data mode. If your TWS account has no live options market-data subscription, delayed snapshots can still provide prices — set `options.OptionSnapshotMarketDataType = 4` (delayed-frozen) or `4` on an `InteractiveBrokersClient` before calling. On accounts with delayed data only, each snapshot completes on `tickSnapshotEnd` or the snapshot timeout (5 s default) once delayed ticks arrive (~4–5 s).
+- **Interactive Brokers pacing and latency:** IB enumerates contracts per expiry with `reqContractDetails` requests paced ~1.1 s apart to respect TWS pacing limits (bursting causes TWS to ignore requests for ~60 s), then takes bounded concurrent snapshots. Use a narrower `OptionScope` (strike band and DTE window) to keep retrieval fast; the 50 ms target applies to in-process library overhead, not TWS round-trips.
 - **Legacy constructor note:** the legacy `InteractiveBrokersProvider(IInteractiveBrokersClient)` constructor does not support options; calling `GetOptionPricesAsync` on it throws `InvalidOperationException`.
 
 ### Computing Technical Indicators
@@ -795,6 +797,8 @@ Implements `IPortfolioProvider` and `IOptionsProvider` using an `InteractiveBrok
 | `GetMarginInfoAsync(connectionInfo)` | `Task<MarginInfo>` | Margin information |
 | `GetExecutionFillsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Execution fills |
 | `GetOptionPricesAsync(symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes (owning constructor only) |
+
+`OptionSnapshotMarketDataType` (`int?` property, default `null` = TWS default) sets the market-data mode for option snapshots via `reqMarketDataType` (e.g. `4` for delayed-frozen when live options data is not subscribed); it is forwarded to the owned client. `InteractiveBrokersClient` exposes the same `OptionSnapshotMarketDataType` property.
 
 ### `YahooFinanceProvider`
 

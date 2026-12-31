@@ -529,6 +529,65 @@ public class InteractiveBrokersClientTests
         Assert.Equal("70001", quotes[0].ContractId);
     }
 
+    [Fact]
+    public async Task GetOptionPricesAsync_PerExpiryEnumeration_RequestsOnlyMatchingExpiriesOnSmart()
+    {
+        var parameters = new[]
+        {
+            new OptionParameter("CBOE", 500, "AAPL", "100", new[] { "20260102" }, Array.Empty<string>()),
+            new OptionParameter("SMART", 500, "AAPL", "100", new[] { "20260102", "20260109", "20260213" }, Array.Empty<string>()),
+        };
+        var requestedExpiries = new List<string?>();
+        var requestedExchanges = new List<string>();
+
+        using var client = new FakeIbClient(
+            (_, _) => Task.FromResult<IReadOnlyList<OptionParameter>>(parameters),
+            (contract, _) =>
+            {
+                requestedExpiries.Add(contract.LastTradeDateOrContractMonth);
+                requestedExchanges.Add(contract.Exchange);
+
+                // Return only details matching the requested expiry (real TWS behaviour).
+                return Task.FromResult<IReadOnlyList<ContractDetails>>(
+                    new[] { CreateDetails(9001, 100, "C", "20260102") }
+                        .Where(d => contract.LastTradeDateOrContractMonth is null
+                            || d.Contract.LastTradeDateOrContractMonth == contract.LastTradeDateOrContractMonth)
+                        .ToArray());
+            },
+            (_, _, _) => Task.FromResult(new OptionSnapshot(1.0, 1.2, 1.1)));
+        client.Now = () => PinnedNow;
+
+        // DTE 3 to 10 days from 2025-12-30 → 2026-01-02 (DTE 3) and 2026-01-09 (DTE 10), excludes 2026-02-13.
+        var scope = new OptionScope { MinExpiryDays = 3, MaxExpiryDays = 10 };
+
+        var quotes = await client.GetOptionPricesAsync(DummyConnection, "AAPL", scope);
+
+        Assert.Single(quotes);
+        Assert.Equal(new[] { "20260102", "20260109" }, requestedExpiries.OrderBy(x => x).ToArray());
+        Assert.All(requestedExchanges, ex => Assert.Equal("SMART", ex));
+    }
+
+    [Fact]
+    public async Task GetOptionPricesAsync_ImpossibleDte_PreFiltersExpiriesBeforeDetailsRequests()
+    {
+        var parameters = new[]
+        {
+            new OptionParameter("SMART", 500, "AAPL", "100", new[] { "20260102", "20260109" }, Array.Empty<string>()),
+        };
+
+        using var client = new FakeIbClient(
+            (_, _) => Task.FromResult<IReadOnlyList<OptionParameter>>(parameters),
+            (_, _) => throw new InvalidOperationException("No details request should be issued for an impossible DTE window"),
+            (_, _, _) => throw new InvalidOperationException("No snapshot expected"));
+        client.Now = () => PinnedNow;
+
+        var quotes = await client.GetOptionPricesAsync(DummyConnection, "AAPL", new OptionScope { MinExpiryDays = 10000, MaxExpiryDays = 10000 });
+
+        Assert.Empty(quotes);
+        Assert.Equal(1, client.ParametersRequestCount);
+        Assert.Equal(0, client.ContractDetailsRequestCount);
+    }
+
     private static ContractDetails CreateDetails(int conId, double strike, string? right, string expiry)
     {
         return new ContractDetails

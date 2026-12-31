@@ -325,7 +325,10 @@ public class OptionRetrievalBudgetTests
         internal override Task<IReadOnlyList<ContractDetails>> RequestOptionContractDetailsAsync(
             Contract contract,
             CancellationToken cancellationToken)
-            => Task.FromResult<IReadOnlyList<ContractDetails>>(_details);
+            => Task.FromResult<IReadOnlyList<ContractDetails>>(
+                string.IsNullOrEmpty(contract.LastTradeDateOrContractMonth)
+                    ? _details
+                    : _details.Where(d => d.Contract.LastTradeDateOrContractMonth == contract.LastTradeDateOrContractMonth).ToArray());
 
         internal override Task<OptionSnapshot> RequestOptionSnapshotAsync(
             int reqId,

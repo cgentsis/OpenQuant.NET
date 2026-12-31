@@ -65,8 +65,8 @@ public sealed class IbIntegrationFixture : IAsyncLifetime
             throw;
         }
 
-        // Create the owning-ctor provider with a distinct ClientId to avoid TWS error 10160.
-        var providerConnection = Config.ToConnectionInfo() with { ClientId = Config.ClientId + 1 };
+        // Create the owning-ctor provider on a ClientId no test uses (live tests use +1 and +2).
+        var providerConnection = Config.ToConnectionInfo() with { ClientId = Config.ClientId + 5 };
 
         var provider = new InteractiveBrokersProvider(providerConnection);
         _provider = provider;

@@ -78,6 +78,23 @@ public sealed class InteractiveBrokersProvider : IPortfolioProvider, IOptionsPro
     /// <inheritdoc/>
     public string Name => "Interactive Brokers";
 
+    /// <summary>
+    /// Gets or sets the optional TWS market-data type forwarded to the concrete client for option
+    /// snapshots (e.g. <c>4</c> for delayed-frozen data when live options data is not subscribed).
+    /// Defaults to <c>null</c> (TWS default). No-op when using a non-concrete client.
+    /// </summary>
+    public int? OptionSnapshotMarketDataType
+    {
+        get => _client is InteractiveBrokersClient concrete ? concrete.OptionSnapshotMarketDataType : null;
+        set
+        {
+            if (_client is InteractiveBrokersClient concrete)
+            {
+                concrete.OptionSnapshotMarketDataType = value;
+            }
+        }
+    }
+
     /// <inheritdoc/>
     public Task<AccountSummary> GetAccountSummaryAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default)
     {

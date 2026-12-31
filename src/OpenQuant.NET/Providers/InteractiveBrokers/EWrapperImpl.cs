@@ -33,7 +33,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// The request completes after this many milliseconds with no new <c>contractDetails</c>
     /// callback for the same request identifier.
     /// </summary>
-    private const int ContractDetailsGraceMs = 1500;
+    private const int ContractDetailsGraceMs = 10_000;
 
     /// <summary>
     /// Default timeout (milliseconds) for snapshot market-data completion.
@@ -810,6 +810,12 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <inheritdoc/>
     public override void tickPrice(int tickerId, int field, double price, TickAttrib attribs)
     {
+        // TWS sends -1 for unavailable tick fields — treat negative / non-finite values as missing.
+        if (price < 0 || double.IsNaN(price) || double.IsInfinity(price))
+        {
+            return;
+        }
+
         lock (_lock)
         {
             if (!_marketData.TryGetValue(tickerId, out MarketDataState? state))
@@ -820,12 +826,15 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             switch (field)
             {
                 case TickType.BID:
+                case TickType.DELAYED_BID:
                     state.Bid = price;
                     break;
                 case TickType.ASK:
+                case TickType.DELAYED_ASK:
                     state.Ask = price;
                     break;
                 case TickType.LAST:
+                case TickType.DELAYED_LAST:
                     state.Last = price;
                     break;
             }
@@ -834,6 +843,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             if (state.Bid is not null && state.Ask is not null && state.Last is not null)
             {
                 _marketData.Remove(tickerId, out _);
+                CancelSnapshotMarketDataTimeout(state);
                 state.Completion.TrySetResult(new OptionSnapshot(state.Bid, state.Ask, state.Last));
             }
         }
@@ -849,6 +859,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 return;
             }
 
+            CancelSnapshotMarketDataTimeout(state);
             state.Completion.TrySetResult(new OptionSnapshot(state.Bid, state.Ask, state.Last));
         }
     }
@@ -1283,7 +1294,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     /// <param name="errorCode">The IB error code.</param>
     /// <returns><c>true</c> when the code only needs to be logged.</returns>
     private static bool IsInformational(int errorCode) =>
-        (errorCode >= 2100 && errorCode < 2200) || errorCode is 10167 or 10168 or 10197;
+        (errorCode >= 2100 && errorCode < 2200) || errorCode is 354 or 10091 or 10167 or 10168 or 10197;
 
     /// <summary>
     /// Determines whether a callback belongs to the requested account scope.

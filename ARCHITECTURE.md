@@ -121,27 +121,44 @@ New (2026-12-27 plan):
 
 - `IInteractiveBrokersClient` / `InteractiveBrokersClient` gain
   `GetOptionPricesAsync(IbConnectionInfo, string symbol, OptionScope?, CancellationToken)`.
-  Flow: `reqSecDefOptParams` (trading rules) → `reqContractDetails` with a partial
-  option contract (empty expiry, currency left as wildcard for non-USD support)
-  per parameter, sequentially, to enumerate all
-  option contracts → apply the scope (DTE window, strike range, side) → per
-  in-scope contract a `reqMktData` snapshot (snapshot flag `true`, bounded
-  parallelism via an internal `MaxConcurrentSnapshots` property, default 8) →
-  wait for `tickPrice` (BID/ASK/LAST), completed by `tickSnapshotEnd`.
-  Scoping happens *before* market-data requests so out-of-scope contracts never
-  cost a snapshot call. The scope filter always skips contracts whose expiry
-  cannot be parsed or whose right is neither "C" nor "P" (regardless of scope —
-  no sentinel quotes). Results are sorted with the shared `OptionQuoteComparer`
-  (expiry → strike → right) before return. The whole sequence runs under the
-  shared retry helper;
-  a single failed snapshot skips that contract (console log) instead of failing
-  the call. TWS error `200` on `reqSecDefOptParams` returns an empty result without
-  retry; error `200` on a parameter's `reqContractDetails` skips that parameter
-  without error logging. `InteractiveBrokersClient` is unsealed with `internal virtual`
-  request primitives (`EnsureConnectedAsync`, `RequestOptionParametersAsync`,
-  `RequestOptionContractDetailsAsync`, `RequestOptionSnapshotAsync`) as the
-  unit-test seam — the `EClientSocket` request methods are non-virtual on
-  `EClient`, so a fake socket is impossible.
+  Live-verified flow (2026-12-31, against real TWS):
+  1. Resolve the underlying stock's real `ConId` via `reqContractDetails` (TWS
+     rejects `reqSecDefOptParams` with `conId = 0` using error `321`); TWS error
+     `200` here → empty result without retry. Send `reqSecDefOptParams` with that
+     `ConId` (error `200` → empty result, no retry).
+  2. Enumerate `reqContractDetails` **per expiry** using `OptionParameter.expirations`
+     (TWS silently ignores partial OPT `reqContractDetails` with an empty expiry).
+     Candidate expiries are pre-filtered by the scope's DTE window before any
+     request; `SMART` parameters are preferred when present to avoid enumerating
+     identical US contracts on 20+ exchanges. Partial option contracts carry
+     `TradingClass`, `Multiplier`, and `LastTradeDateOrContractMonth`, with
+     `Currency` left as wildcard for non-USD support. Requests are serialized and
+     paced (`ContractDetailsMinInterval`, default **1100 ms** between start times)
+     to avoid TWS's ~60 s silent-drop pacing penalty. Contracts are deduplicated
+     by `ConId`.
+  3. Apply scope in memory (inclusive DTE via shared `ExpiryDays`, inclusive strike
+     range, side; `Right` flags with neither Calls nor Puts short-circuit to empty
+     before any connection). Skip unparseable expiries and rights other than C/P.
+  4. Bounded `reqMktData` snapshot fan-out (`snapshot = true`, internal
+     `MaxConcurrentSnapshots` default 8). Optional public
+     `OptionSnapshotMarketDataType` (`int?`, default `null` = TWS default) sends
+     `reqMarketDataType` before snapshots (set `4` = delayed-frozen on accounts
+     without live options subscriptions). Snapshot ticks accept both live
+     (`BID`/`ASK`/`LAST`) and delayed (`DELAYED_BID`/`DELAYED_ASK`/`DELAYED_LAST`)
+     fields and ignore `-1`/non-finite sentinel prices. Completed by all three
+     fields, `tickSnapshotEnd`, or the snapshot timeout (default 5000 ms).
+     `354`, `10091`, `10167` are informational so delayed ticks are not dropped.
+  Scoping happens before market-data requests so out-of-scope contracts never
+  cost a snapshot. Contracts whose bid, ask, and last are all `null` are omitted.
+  Results are sorted with `OptionQuoteComparer` and deduplicated. The whole
+  sequence runs under the shared retry helper (`ErrorCode` `200`/`321` are
+  non-transient). `InteractiveBrokersClient` is unsealed with `internal virtual`
+  request primitives as the unit-test seam (fakes bypass pacing).
+  **Connection handshake note:** the client's background `RunReader` loop uses its
+  own `EReaderMonitorSignal` (`_runSignal`), separate from the signal owned by
+  `EClientSocket` for sync `eConnect`'s internal handshake loop — sharing one
+  `EReaderMonitorSignal` (single boolean flag, `Monitor.Wait`/`PulseAll`) causes
+  signal stealing and a permanent `eConnect` deadlock against live TWS.
 - `EWrapperImpl` gains the matching request/callback pairs following the existing
   `RequestXxxAsync` / `AbandonXxxRequest` / `FailAllPending` pattern, against the
   actual `opentws.ibapi` `DefaultEWrapper` surface (reflection-verified):
@@ -152,14 +169,18 @@ New (2026-12-27 plan):
     callback kept as a fallback;
   - contract-details: `contractDetails(int, ContractDetails)` completed
     deterministically by `contractDetailsEnd(int)` (which cancels the grace
-    timer), with the 1500 ms silence grace (reset per callback) kept as a
-    fallback; TWS `error` code `200` ("No security definition has been found")
+    timer), with a 10 s silence grace (`ContractDetailsGraceMs`, reset per
+    callback) kept as a fallback — TWS streams ~100 contracts over 4–5 s so a
+    1.5 s timer truncated active streams on live TWS; TWS `error` code `200` ("No security definition has been found")
     fails the request with `IbApiErrorException` (an `InvalidOperationException`
     subclass carrying `ErrorCode`). `2104` ("Market data farm connection is OK")
     is an informational notice and is ignored;
-  - snapshot-market-data: `tickPrice(int, int, double, TickAttrib)` (BID/ASK/
-    LAST) completed when all three fields arrive, by `tickSnapshotEnd(int)`
-    (this package has no `mktDataEnd`), or after the 5000 ms wait timeout.
+  - snapshot-market-data: `tickPrice(int, int, double, TickAttrib)` (live
+    `BID`/`ASK`/`LAST` and delayed `DELAYED_BID`/`DELAYED_ASK`/`DELAYED_LAST`;
+    `-1` sentinel prices ignored) completed when all three fields arrive, by
+    `tickSnapshotEnd(int)` (this package has no `mktDataEnd`), or after the 5000 ms
+    wait timeout (configurable via `SnapshotMarketDataTimeoutDurationMs`); timers
+    are cancelled on completion.
 - `InteractiveBrokersProvider` implements `IOptionsProvider` and gains a
   backward-compatible ctor overload `(IbConnectionInfo, RetryOptions? = null)`
   that creates and owns its own `InteractiveBrokersClient`. The existing
@@ -272,3 +293,20 @@ re-verified after the council ordering fix.
   hardcodes `Currency = "USD"` (wildcard). (4) Excluded empty-collections sentinel
   from `OptionParameter` results. (5) Overflow-safe retry delay computation.
   Full suite verified: 435 passed / 0 failed / 20 skipped (opt-in IB).
+- **2026-12-31 (live TWS soak)** — Enabled opt-in IB integration tests against a
+  running TWS and found/fixed live-only issues: (1) `eConnect` handshake deadlock
+  caused by `RunReader` sharing `EClientSocket`'s single-flag `EReaderMonitorSignal`
+  → separated `_runSignal`; (2) `reqSecDefOptParams` requires real underlying
+  `ConId` (0 → error 321); (3) TWS silently ignores empty-expiry OPT
+  `reqContractDetails` and soft-penalises bursts for ~60 s → per-expiry
+  enumeration (SMART preferred, DTE pre-filtered) paced at ≥1100 ms start-to-start;
+  (4) 1.5 s grace truncated 4–5 s multi-batch streams → default grace 10 s;
+  (5) delayed snapshots deliver `DELAYED_*` fields `66`/`67`/`68` after ~3.7–4.8 s
+  and emit `-1` sentinels; `354`/`10091` informational; added public
+  `OptionSnapshotMarketDataType` on client and provider; (6) early exit on
+  `OptionRights.None`; (7) fixture `Provider` `ClientId` moved from `+1` to `+5`
+  to avoid collision with reconnect test's `+1`. Expanded `IbOptionsIntegrationTests`
+  to 12 live tests (scope bands, exact expiry, inclusive strike, Calls/Puts/None,
+  impossible DTE, unknown symbol error 200, `IInteractiveBrokersClient`, owning
+  provider disposal, cancellation, legacy ctor). Full live suite (unit + all IB
+  live integration + all live Yahoo integration): **467 passed, 0 failed, 0 skipped**.

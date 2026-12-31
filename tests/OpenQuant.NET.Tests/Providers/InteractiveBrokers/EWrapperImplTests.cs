@@ -1513,6 +1513,7 @@ public class EWrapperImplTests
     public async Task RequestContractDetailsAsync_CompletesAfterGraceTimer()
     {
         var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 50;
         Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(600);
 
         var contract = new ContractDetails
@@ -1528,9 +1529,6 @@ public class EWrapperImplTests
         // Simulate a few contractDetails callbacks before the grace timer fires.
         wrapper.contractDetails(600, contract);
         wrapper.contractDetails(600, contract);
-
-        // Override grace to a very short duration for testing.
-        wrapper.ContractDetailsGraceDurationMs = 50;
 
         IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
 
@@ -1643,6 +1641,7 @@ public class EWrapperImplTests
     public async Task RequestContractDetailsAsync_ContractDetailsEndAfterGraceCompletion_IgnoresCallback()
     {
         var wrapper = new EWrapperImpl();
+        wrapper.ContractDetailsGraceDurationMs = 50;
 
         Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(637);
 
@@ -1651,9 +1650,6 @@ public class EWrapperImplTests
             Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
         };
         wrapper.contractDetails(637, detail);
-
-        // Complete via the grace timer first.
-        wrapper.ContractDetailsGraceDurationMs = 50;
 
         IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
         Assert.Single(details);
@@ -2152,6 +2148,94 @@ public class EWrapperImplTests
 
         Assert.Equal(10.0, snapshot.bid);
         Assert.Null(snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_DelayedTicksAndNegativeSentinels_AreMappedCorrectly()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(980);
+
+        // -1 sentinel for delayed last must be ignored (not stored as a price).
+        wrapper.tickPrice(980, TickType.DELAYED_BID, 5.1, new TickAttrib());
+        wrapper.tickPrice(980, TickType.DELAYED_ASK, 5.4, new TickAttrib());
+        wrapper.tickPrice(980, TickType.DELAYED_LAST, -1, new TickAttrib());
+
+        wrapper.tickSnapshotEnd(980);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(5.1, snapshot.bid);
+        Assert.Equal(5.4, snapshot.ask);
+        Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_Error10091_IsInformationalAndDoesNotFaultSnapshot()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(981);
+
+        wrapper.error(981, 10091, "Part of requested market data requires additional subscription for API. Delayed market data is available.");
+        Assert.False(task.IsCompleted);
+
+        wrapper.tickPrice(981, TickType.DELAYED_BID, 4.5, new TickAttrib());
+        wrapper.tickPrice(981, TickType.DELAYED_ASK, 4.7, new TickAttrib());
+        wrapper.tickPrice(981, TickType.DELAYED_LAST, 4.6, new TickAttrib());
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(4.5, snapshot.bid);
+        Assert.Equal(4.7, snapshot.ask);
+        Assert.Equal(4.6, snapshot.last);
+    }
+
+    [Fact]
+    public async Task RequestContractDetailsAsync_DefaultGrace_DoesNotTruncateMultiBatchStream()
+    {
+        var wrapper = new EWrapperImpl();
+
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(950);
+
+        var contract = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD" },
+        };
+        wrapper.contractDetails(950, contract);
+
+        // A short pause between batches must NOT complete the request via silence grace.
+        await Task.Delay(250);
+        Assert.False(task.IsCompleted);
+
+        wrapper.contractDetails(950, contract);
+        wrapper.contractDetailsEnd(950);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+        Assert.Equal(2, details.Count);
+    }
+
+    [Fact]
+    public async Task RequestSnapshotMktDataAsync_Error354_IsInformationalAndDelayedTicksStillComplete()
+    {
+        var wrapper = new EWrapperImpl();
+        wrapper.SnapshotMarketDataTimeoutDurationMs = 30000;
+
+        Task<OptionSnapshot> task = wrapper.RequestSnapshotMktDataAsync(982);
+
+        wrapper.error(982, 354, "The required market data packages are not subscribed. Delayed market data is available.");
+        wrapper.error(982, 10091, "Part of requested market data requires additional subscription. Delayed market data is available.");
+        Assert.False(task.IsCompleted);
+
+        wrapper.tickPrice(982, TickType.DELAYED_BID, 68.65, new TickAttrib());
+        wrapper.tickPrice(982, TickType.DELAYED_ASK, 72.65, new TickAttrib());
+        wrapper.tickSnapshotEnd(982);
+
+        OptionSnapshot snapshot = await task.WaitAsync(TestTimeout);
+        Assert.Equal(68.65, snapshot.bid);
+        Assert.Equal(72.65, snapshot.ask);
         Assert.Null(snapshot.last);
     }
 
