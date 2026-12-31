@@ -705,6 +705,93 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     }
 
     /// <summary>
+    /// Finds a unique contract among details matching the expected symbol, security type, and currency.
+    /// Prefers exact symbol matches over SMART, then candidates. Throws on ambiguous ConIds within
+    /// the same tier. Ignores ConId less than or equal to zero and deduplicates identical ConIds.
+    /// </summary>
+    internal static Contract? FindUniqueMatch(
+        IReadOnlyList<ContractDetails> details,
+        string expectedSymbol,
+        string expectedSecType,
+        string expectedCurrency)
+    {
+        Contract? exactMatch = null;
+        int? exactMatchConId = null;
+        Contract? smartMatch = null;
+        int? smartMatchConId = null;
+        Contract? candidateMatch = null;
+        var seenConIds = new HashSet<int>();
+
+        foreach (Contract contract in details.Select(d => d.Contract).Where(c => c is not null && c.ConId > 0))
+        {
+            // Ignore duplicate ContractDetails entries with the same ConId.
+            if (!seenConIds.Add(contract.ConId))
+            {
+                continue;
+            }
+
+            string actualSecType = (contract.SecType ?? string.Empty).ToUpperInvariant();
+            if (!string.Equals(expectedSecType, actualSecType, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string actualCurrency = (contract.Currency ?? string.Empty).ToUpperInvariant();
+            if (!string.Equals(expectedCurrency, actualCurrency, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.Equals(contract.Symbol, expectedSymbol, StringComparison.OrdinalIgnoreCase))
+            {
+                // Symbol doesn't match candidate — this is a related contract, not the exact one.
+                // Prefer SMART exchange for the fallback match.
+                if (string.Equals(contract.Exchange, "SMART", StringComparison.Ordinal))
+                {
+                    if (smartMatchConId is not null && smartMatchConId != contract.ConId)
+                    {
+                        throw new SymbolTranslationException(
+                            $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
+                            $"multiple SMART-matched contracts found (ConIds {smartMatchConId} and {contract.ConId}).");
+                    }
+
+                    smartMatch = contract;
+                    smartMatchConId = contract.ConId;
+                }
+                else if (candidateMatch is null)
+                {
+                    candidateMatch = contract;
+                }
+            }
+            else
+            {
+                // Exact symbol match — prefer this one.
+                if (exactMatchConId is not null && exactMatchConId != contract.ConId)
+                {
+                    throw new SymbolTranslationException(
+                        $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
+                        $"multiple exact-matched contracts found (ConIds {exactMatchConId} and {contract.ConId}).");
+                }
+
+                exactMatch = contract;
+                exactMatchConId = contract.ConId;
+            }
+        }
+
+        if (exactMatch is not null)
+        {
+            return exactMatch;
+        }
+
+        if (smartMatch is not null)
+        {
+            return smartMatch;
+        }
+
+        return candidateMatch;
+    }
+
+    /// <summary>
     /// Ensures a connection is established and the reader can dispatch callbacks.
     /// </summary>
     /// <remarks>
@@ -1056,93 +1143,6 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
             bid: snapshot.bid,
             ask: snapshot.ask,
             last: snapshot.last);
-    }
-
-    /// <summary>
-    /// Finds a unique contract among details matching the expected symbol, security type, and currency.
-    /// Prefers exact symbol matches over SMART, then candidates. Throws on ambiguous ConIds within
-    /// the same tier. Ignores ConId less than or equal to zero and deduplicates identical ConIds.
-    /// </summary>
-    internal static Contract? FindUniqueMatch(
-        IReadOnlyList<ContractDetails> details,
-        string expectedSymbol,
-        string expectedSecType,
-        string expectedCurrency)
-    {
-        Contract? exactMatch = null;
-        int? exactMatchConId = null;
-        Contract? smartMatch = null;
-        int? smartMatchConId = null;
-        Contract? candidateMatch = null;
-        var seenConIds = new HashSet<int>();
-
-        foreach (Contract contract in details.Select(d => d.Contract).Where(c => c is not null && c.ConId > 0))
-        {
-            // Ignore duplicate ContractDetails entries with the same ConId.
-            if (!seenConIds.Add(contract.ConId))
-            {
-                continue;
-            }
-
-            string actualSecType = (contract.SecType ?? string.Empty).ToUpperInvariant();
-            if (!string.Equals(expectedSecType, actualSecType, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            string actualCurrency = (contract.Currency ?? string.Empty).ToUpperInvariant();
-            if (!string.Equals(expectedCurrency, actualCurrency, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (!string.Equals(contract.Symbol, expectedSymbol, StringComparison.OrdinalIgnoreCase))
-            {
-                // Symbol doesn't match candidate — this is a related contract, not the exact one.
-                // Prefer SMART exchange for the fallback match.
-                if (string.Equals(contract.Exchange, "SMART", StringComparison.Ordinal))
-                {
-                    if (smartMatchConId is not null && smartMatchConId != contract.ConId)
-                    {
-                        throw new SymbolTranslationException(
-                            $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
-                            $"multiple SMART-matched contracts found (ConIds {smartMatchConId} and {contract.ConId}).");
-                    }
-
-                    smartMatch = contract;
-                    smartMatchConId = contract.ConId;
-                }
-                else if (candidateMatch is null)
-                {
-                    candidateMatch = contract;
-                }
-            }
-            else
-            {
-                // Exact symbol match — prefer this one.
-                if (exactMatchConId is not null && exactMatchConId != contract.ConId)
-                {
-                    throw new SymbolTranslationException(
-                        $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
-                        $"multiple exact-matched contracts found (ConIds {exactMatchConId} and {contract.ConId}).");
-                }
-
-                exactMatch = contract;
-                exactMatchConId = contract.ConId;
-            }
-        }
-
-        if (exactMatch is not null)
-        {
-            return exactMatch;
-        }
-
-        if (smartMatch is not null)
-        {
-            return smartMatch;
-        }
-
-        return candidateMatch;
     }
 
     /// <summary>

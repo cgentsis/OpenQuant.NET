@@ -748,5 +748,8 @@ public sealed class InteractiveBrokersLiveIntegrationTests
             CapturedContract = contract;
             return await _inner.GetHistoricalCandlesAsync(connectionInfo, contract, from, to, cancellationToken).ConfigureAwait(false);
         }
+
+        public Task<IReadOnlyList<OptionQuote>> GetOptionPricesAsync(IbConnectionInfo connectionInfo, string symbol, OptionScope? scope, CancellationToken cancellationToken = default) =>
+            _inner.GetOptionPricesAsync(connectionInfo, symbol, scope, cancellationToken);
     }
 }

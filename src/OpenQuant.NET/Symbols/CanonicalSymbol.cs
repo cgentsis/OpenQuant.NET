@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using OpenQuant.Models;
 
 namespace OpenQuant.Symbols;
 
@@ -37,7 +38,7 @@ public sealed record CanonicalSymbol
         string? exchangeMic = null,
         DateOnly? expiration = null,
         decimal? strike = null,
-        OptionRight? right = null,
+        Models.OptionRight? right = null,
         string? multiplier = null)
     {
         // Validate and normalize asset class enum value.
@@ -47,7 +48,7 @@ public sealed record CanonicalSymbol
         }
 
         // Validate and normalize option right enum value.
-        if (right is not null && !Enum.IsDefined(typeof(OptionRight), right.Value))
+        if (right is not null && !Enum.IsDefined(typeof(Models.OptionRight), right.Value))
         {
             throw new ArgumentException("Invalid OptionRight value.", nameof(right));
         }
@@ -174,7 +175,7 @@ public sealed record CanonicalSymbol
     public decimal? Strike { get; }
 
     /// <summary>Gets the option right (call or put), or <c>null</c>.</summary>
-    public OptionRight? Right { get; }
+    public Models.OptionRight? Right { get; }
 
     /// <summary>Gets the contract multiplier (e.g., "100" for equity options), or <c>null</c>.</summary>
     public string? Multiplier { get; }

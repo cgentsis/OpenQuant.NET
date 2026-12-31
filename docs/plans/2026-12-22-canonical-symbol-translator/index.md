@@ -20,9 +20,9 @@ Introduce a provider-neutral `CanonicalSymbol` and deterministic translation to 
 ## Non-goals
 
 - Breaking `IMarketDataProvider` or changing existing provider-native `string` method behavior.
-- Authoritative IB conId resolution (`reqContractDetails`, `reqMatchingSymbols`) via `IIbContractResolver` / `InteractiveBrokersClient.ResolveContractAsync` — deterministic, no caching.
 - Adding external symbol-mapping NuGet packages or runtime network lookups.
 - Reliable Yahoo historical data for options (Yahoo's chart API does not support option chains).
+- Caching for IB `reqContractDetails` / `reqMatchingSymbols` results (follow-up).
 
 ## Locked API contract (shared by all agents)
 
@@ -87,6 +87,8 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 - `AssetClass.Option`: requires `Expiration`, `Strike > 0`, `Right`; `Multiplier` optional (defaults to `"100"` when translating to IB).
 - `AssetClass.Future`: `Expiration` is optional (required only when translating to an IB contract).
 - Other asset classes: `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
+
+> **Note:** `AssetClass` and `OptionRight` are defined in `OpenQuant.Models` (not `OpenQuant.Symbols`). The `CanonicalSymbol` record and translator interfaces live in `OpenQuant.Symbols`.
 
 New interface in `src/OpenQuant.NET/ICanonicalMarketDataProvider.cs` (namespace `OpenQuant`):
 

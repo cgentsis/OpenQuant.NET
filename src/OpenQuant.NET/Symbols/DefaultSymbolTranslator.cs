@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using IBApi;
+using OpenQuant.Models;
 using OpenQuant.Symbols;
 
 namespace OpenQuant.Symbols;
@@ -532,7 +533,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static Contract ToIbOption(CanonicalSymbol symbol)
     {
-        var right = symbol.Right == OptionRight.Call ? "C" : "P";
+        var right = symbol.Right == Models.OptionRight.Call ? "C" : "P";
         var strike = symbol.Strike ?? throw new SymbolTranslationException(
             "Option canonical symbol requires a strike price.",
             symbol.Root);
@@ -680,8 +681,8 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         var symbol = contract.Symbol ?? string.Empty;
         var right = contract.Right switch
         {
-            "C" => OptionRight.Call,
-            "P" => OptionRight.Put,
+            "C" => Models.OptionRight.Call,
+            "P" => Models.OptionRight.Put,
             _ => throw new SymbolTranslationException(
                 $"Cannot map IB option right '{contract.Right}' to a canonical symbol.",
                 contract.Symbol),

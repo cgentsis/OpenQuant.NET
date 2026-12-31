@@ -1,9 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
-using System.Globalization;
-using System.Net;
-using System.Text;
 using IBApi;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
@@ -197,8 +194,8 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_ParsesValidResponse()
     {
-        using var client = CreateMockClient(ValidChartJson);
-        var provider = new YahooFinanceProvider(client);
+        var mock = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(mock.Client);
 
         var candles = await provider.GetHistoricalCandlesAsync(
             "AAPL",
@@ -213,8 +210,8 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_EmptyResult_ReturnsEmptyList()
     {
-        using var client = CreateMockClient(EmptyResultJson);
-        var provider = new YahooFinanceProvider(client);
+        var mock = CreateMockClient(EmptyResultJson);
+        var provider = new YahooFinanceProvider(mock.Client);
 
         var candles = await provider.GetHistoricalCandlesAsync(
             "AAPL",
@@ -227,15 +224,15 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_Error_ReturnsEmptyList()
     {
-        using var client = CreateMockClient(ErrorJson);
-        var provider = new YahooFinanceProvider(client);
+        var mock = CreateMockClient(ErrorJson);
+        var provider = new YahooFinanceProvider(mock.Client);
 
-        var candles = await provider.GetHistoricalCandlesAsync(
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => provider.GetHistoricalCandlesAsync(
             "AAPL",
             DateTimeOffset.UnixEpoch,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow));
 
-        Assert.Empty(candles);
+        Assert.Contains("No data found", exception.Message);
     }
 
     [Fact]
@@ -677,7 +674,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_NullSymbol_ThrowsArgumentException()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => provider.GetOptionPricesAsync(null!));
@@ -686,7 +683,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_EmptySymbol_ThrowsArgumentException()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentException>(() => provider.GetOptionPricesAsync(string.Empty));
@@ -695,7 +692,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_WhitespaceSymbol_ThrowsArgumentException()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentException>(() => provider.GetOptionPricesAsync("   "));
@@ -704,7 +701,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_CancellationToken_ThrowsWhenAlreadyCancelled()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         using var cts = new CancellationTokenSource();
@@ -1249,237 +1246,6 @@ public class YahooFinanceProviderTests
     }
 
     private static (HttpClient Client, FakeHttpMessageHandler Handler) CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
-    {
-        var handler = new FakeHttpMessageHandler(json, status);
-        var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
-        return (client, handler);
-    }
-
-    /// <summary>
-    /// Overload for tests that only need an <see cref="HttpClient"/> (e.g. option tests using
-    /// <see cref="RoutingHttpMessageHandler"/> or <see cref="ScriptedOptionsHandler"/>).
-    /// </summary>
-    private static HttpClient CreateMockClient(HttpMessageHandler handler, HttpStatusCode status = HttpStatusCode.OK)
-    {
-        var response = new HttpResponseMessage(status)
-        {
-            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
-        };
-        return new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
-    }
-
-    private static List<TimeSpan> CaptureDelays()
-    {
-        var delays = new List<TimeSpan>();
-        Retry.DelayFunc = (delay, _) =>
-        {
-            delays.Add(delay);
-            return Task.CompletedTask;
-        };
-        return delays;
-    }
-
-    /// <summary>
-    /// A minimal <see cref="HttpMessageHandler"/> that returns a canned JSON response.
-    /// </summary>
-    private sealed class FakeHttpMessageHandler(string json, HttpStatusCode statusCode) : HttpMessageHandler
-    {
-        public string? CapturedRequestUri { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            CapturedRequestUri = request.RequestUri?.ToString();
-            var response = new HttpResponseMessage(statusCode)
-            {
-                Content = new StringContent(json, Encoding.UTF8, "application/json"),
-            };
-            return Task.FromResult(response);
-        }
-    }
-
-    /// <summary>
-    /// A stateful <see cref="HttpMessageHandler"/> that routes requests by URL path and
-    /// returns different responses per request. Records all requested URLs.
-    /// </summary>
-    private sealed class RoutingHttpMessageHandler : HttpMessageHandler
-    {
-        private readonly string _defaultOptionsJson;
-        private readonly List<OptionsResponseConfig> _optionsResponses = [];
-        private readonly List<string> _requestedUrls = [];
-        private int _optionsCallIndex = 0;
-
-        public RoutingHttpMessageHandler(string defaultOptionsJson)
-        {
-            _defaultOptionsJson = defaultOptionsJson;
-        }
-
-        public IReadOnlyList<string> RequestedUrls => _requestedUrls;
-
-        /// <summary>
-        /// Configures the response for the first options request.
-        /// </summary>
-        public void SetFirstOptionsResponse(HttpStatusCode status, Dictionary<string, string>? headers = null)
-        {
-            _optionsResponses.Clear();
-            _optionsResponses.Add(new OptionsResponseConfig(status, headers));
-        }
-
-        /// <summary>
-        /// Configures all options requests to return the same status.
-        /// </summary>
-        public void SetAllOptionsResponses(HttpStatusCode status)
-        {
-            _optionsResponses.Clear();
-            _optionsResponses.Add(new OptionsResponseConfig(status, null));
-            _optionsResponses.Add(new OptionsResponseConfig(status, null));
-        }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var url = request.RequestUri?.ToString() ?? string.Empty;
-            _requestedUrls.Add(url);
-
-            // Cookie request: return 404 with Set-Cookie header.
-            if (url.Contains("fc.yahoo.com"))
-            {
-                var response = new HttpResponseMessage(HttpStatusCode.NotFound);
-                response.Headers.Add("Set-Cookie", "A=1; path=/; HttpOnly");
-                return Task.FromResult(response);
-            }
-
-            // Crumb request: return plain text crumb.
-            if (url.Contains("/v1/test/getcrumb"))
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
-                });
-            }
-
-            // Options request: route to configured response or default.
-            if (url.Contains("/v7/finance/options/"))
-            {
-                if (_optionsResponses.Count > 0 && _optionsCallIndex < _optionsResponses.Count)
-                {
-                    var config = _optionsResponses[_optionsCallIndex++];
-                    var response = new HttpResponseMessage(config.status)
-                    {
-                        Content = new StringContent(
-                            config.status == HttpStatusCode.OK
-                                ? _defaultOptionsJson
-                                : "{\"error\": {\"code\": \"Unauthorized\"}}",
-                            Encoding.UTF8,
-                            "application/json"),
-                    };
-                    if (config.headers is not null)
-                    {
-                        foreach (var header in config.headers)
-                        {
-                            response.Headers.Add(header.Key, header.Value);
-                        }
-                    }
-
-                    // If we only have one configured response, keep reusing it (for 401-once test).
-                    if (_optionsResponses.Count == 1)
-                    {
-                        // After the first use, fall through to default.
-                        _optionsCallIndex = int.MaxValue;
-                    }
-
-                    return Task.FromResult(response);
-                }
-
-                // Default: return the valid options JSON.
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(_defaultOptionsJson, Encoding.UTF8, "application/json"),
-                });
-            }
-
-            // Fallback: 404.
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-        }
-
-        private sealed record OptionsResponseConfig(HttpStatusCode status, Dictionary<string, string>? headers);
-    }
-
-    /// <summary>
-    /// Routes cookie, crumb, and options requests and records each request's URL and User-Agent.
-    /// </summary>
-    private sealed class ScriptedOptionsHandler : HttpMessageHandler
-    {
-        private readonly string _optionsJson;
-
-        public ScriptedOptionsHandler(string optionsJson)
-        {
-            _optionsJson = optionsJson;
-        }
-
-        public Queue<Func<HttpResponseMessage>> CrumbResponses { get; } = new();
-
-        public Queue<Func<HttpResponseMessage>> OptionsResponses { get; } = new();
-
-        public List<(string Url, string? UserAgent)> Requests { get; } = new();
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var url = request.RequestUri?.ToString() ?? string.Empty;
-            var userAgent = request.Headers.TryGetValues("User-Agent", out var values)
-                ? string.Join(" ", values)
-                : null;
-            Requests.Add((url, userAgent));
-
-            if (url.Contains("fc.yahoo.com", StringComparison.Ordinal))
-            {
-                var cookieResponse = new HttpResponseMessage(HttpStatusCode.NotFound);
-                cookieResponse.Headers.TryAddWithoutValidation("Set-Cookie", "A=1; path=/; HttpOnly");
-                return Task.FromResult(cookieResponse);
-            }
-
-            if (url.Contains("/v1/test/getcrumb", StringComparison.Ordinal))
-            {
-                if (CrumbResponses.Count > 0)
-                {
-                    return Task.FromResult(CrumbResponses.Dequeue()());
-                }
-
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("testcrumb", Encoding.UTF8, "text/plain"),
-                });
-            }
-
-            if (OptionsResponses.Count > 0)
-            {
-                return Task.FromResult(OptionsResponses.Dequeue()());
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(_optionsJson, Encoding.UTF8, "application/json"),
-            });
-        }
-    }
-
-    /// <summary>
-    /// A fake <see cref="ISymbolTranslator"/> that returns a fixed translation for testing.
-    /// </summary>
-    private sealed class FakeCustomSymbolTranslator : ISymbolTranslator
-    {
-        public CanonicalSymbol FromIbContract(IBApi.Contract contract) =>
-            DefaultSymbolTranslator.Instance.FromIbContract(contract);
-
-        public CanonicalSymbol FromYahooSymbol(string symbol) =>
-            DefaultSymbolTranslator.Instance.FromYahooSymbol(symbol);
-
-        public IBApi.Contract ToIbContract(CanonicalSymbol symbol) =>
-            DefaultSymbolTranslator.Instance.ToIbContract(symbol);
-
-        public string ToYahooSymbol(CanonicalSymbol symbol) => "AAPL-FOR-TEST";
-    }
-}
     {
         var handler = new FakeHttpMessageHandler(json, status);
         var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };

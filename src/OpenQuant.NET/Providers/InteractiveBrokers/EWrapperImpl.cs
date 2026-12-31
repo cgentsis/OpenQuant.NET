@@ -91,8 +91,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
     private HistoricalDataState? _historicalData;
 
-    private readonly Dictionary<int, ContractDetailsState> _contractDetails = new();
-
     private TaskCompletionSource<ContractDescription[]>? _symbolSamples;
 
     private TaskCompletionSource<bool> _apiReady = CreateApiReadySource();
@@ -310,37 +308,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
             state.Completion.TrySetResult(
                 new SummaryResult(new Dictionary<string, (string value, string currency)>(state.Data), state.AccountId));
-        }
-    }
-
-    /// <inheritdoc/>
-    public override void contractDetails(int reqId, ContractDetails contractDetails)
-    {
-        lock (_lock)
-        {
-            if (!_contractDetails.TryGetValue(reqId, out ContractDetailsState? state))
-            {
-                Console.Error.WriteLine($"[IB] contractDetails for unknown reqId {reqId}.");
-                return;
-            }
-
-            state.Details.Add(contractDetails);
-        }
-    }
-
-    /// <inheritdoc/>
-    public override void contractDetailsEnd(int reqId)
-    {
-        lock (_lock)
-        {
-            if (!_contractDetails.Remove(reqId, out ContractDetailsState? state))
-            {
-                // The client may have abandoned the request (e.g., timeout). No pending state
-                // to complete — this is expected noise in that case.
-                return;
-            }
-
-            state.Completion.TrySetResult(state.Details.AsReadOnly());
         }
     }
 
@@ -1264,6 +1231,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
             _marketData[reqId] = state;
             StartSnapshotMarketDataTimeout(state);
             return state.Completion.Task;
+        }
     }
 
     /// <summary>

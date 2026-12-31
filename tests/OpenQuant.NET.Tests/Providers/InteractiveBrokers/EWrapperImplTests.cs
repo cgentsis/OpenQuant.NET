@@ -1209,8 +1209,9 @@ public class EWrapperImplTests
 
         wrapper.error(401, 200, "no security definition found");
 
-        InvalidOperationException exception =
-            await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TestTimeout));
+        IbApiErrorException exception =
+            await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+        Assert.Equal(200, exception.ErrorCode);
         Assert.Contains("no security definition found", exception.Message, StringComparison.Ordinal);
     }
 
@@ -1771,6 +1772,8 @@ public class EWrapperImplTests
         {
             Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
         });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
     }
 
     [Fact]

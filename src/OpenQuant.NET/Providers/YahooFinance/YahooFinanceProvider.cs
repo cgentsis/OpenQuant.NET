@@ -174,6 +174,44 @@ public sealed class YahooFinanceProvider : ICanonicalMarketDataProvider, IOption
         return MapAndFilter(response, symbol, scope);
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
+        CanonicalSymbol symbol,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(symbol);
+
+        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        return await GetHistoricalCandlesAsync(yahooSymbol, from, to, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Candle>> GetCandlesAsync(
+        CanonicalSymbol symbol,
+        DateTimeOffset asOf,
+        int count,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+
+        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        return await GetCandlesAsync(yahooSymbol, asOf, count, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<Candle?> GetLatestCandleAsync(
+        CanonicalSymbol symbol,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(symbol);
+
+        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        return await GetLatestCandleAsync(yahooSymbol, cancellationToken).ConfigureAwait(false);
+    }
+
     private static bool IsTransient(Exception ex)
     {
         if (ex is not HttpRequestException)
@@ -308,44 +346,6 @@ public sealed class YahooFinanceProvider : ICanonicalMarketDataProvider, IOption
                 contract.Ask,
                 contract.LastPrice));
         }
-    }
-
-    /// <inheritdoc />
-    public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
-        CanonicalSymbol symbol,
-        DateTimeOffset from,
-        DateTimeOffset to,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(symbol);
-
-        var yahooSymbol = _translator.ToYahooSymbol(symbol);
-        return await GetHistoricalCandlesAsync(yahooSymbol, from, to, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public async Task<IReadOnlyList<Candle>> GetCandlesAsync(
-        CanonicalSymbol symbol,
-        DateTimeOffset asOf,
-        int count,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(symbol);
-        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
-
-        var yahooSymbol = _translator.ToYahooSymbol(symbol);
-        return await GetCandlesAsync(yahooSymbol, asOf, count, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
-    public async Task<Candle?> GetLatestCandleAsync(
-        CanonicalSymbol symbol,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(symbol);
-
-        var yahooSymbol = _translator.ToYahooSymbol(symbol);
-        return await GetLatestCandleAsync(yahooSymbol, cancellationToken).ConfigureAwait(false);
     }
 
     private static List<Candle> ParseCandles(YahooChartResponse response)

@@ -1,3 +1,4 @@
+using OpenQuant.Models;
 using OpenQuant.Symbols;
 
 namespace OpenQuant.Tests.Symbols;
