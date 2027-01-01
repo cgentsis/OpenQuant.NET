@@ -13,11 +13,12 @@ Expose `CanonicalInstrument` overloads on both market-data providers via `ICanon
   - Existing string methods keep their exact current behavior (no translation).
 - `TwsHistoricalDataProvider` implements `ICanonicalMarketDataProvider`:
   - Constructor `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null, IIbContractResolver? contractResolver = null)`.
-  - Canonical `GetHistoricalCandlesAsync` calls `_client.GetHistoricalCandlesAsync(_connectionInfo, _translator.ToIbContract(instrument), from, to, cancellationToken)`.
+  - Canonical `GetHistoricalCandlesAsync` translates via `_translator.ToIbContract(instrument)`. When `contractResolver` is non-null it first resolves an authoritative `ConId` contract via `await _contractResolver.ResolveContractAsync(_connectionInfo, contract, cancellationToken)` (preserving derivative terms from `CanonicalInstrument` / candidate contract), then calls `_client.GetHistoricalCandlesAsync(_connectionInfo, resolvedContract, from, to, cancellationToken)`; when `contractResolver` is null it calls `_client.GetHistoricalCandlesAsync` directly with the translated contract.
+  - Canonical `GetCandlesAsync` and `GetLatestCandleAsync` delegate through the same canonical `GetHistoricalCandlesAsync`, so they also use `contractResolver` when injected. Existing string methods never call `contractResolver` or `_translator`.
   - Canonical `GetCandlesAsync` and `GetLatestCandleAsync` reuse the same calendar-day buffer (1.3x + 5) and 2-hour lookback logic as the string versions, without duplicating logic (extract a private helper taking a range-fetch delegate).
   - Existing string methods and `BuildContract` remain unchanged.
 - Null `translator` argument explicitly falls back to `DefaultSymbolTranslator.Instance`; a supplied custom translator is used for canonical calls only.
-- `cancellationToken = default` overloads validate inputs as the string versions do (`ArgumentException.ThrowIfNullOrWhiteSpace`, `ArgumentOutOfRangeException.ThrowIfLessThan(count, 1)`).
+- `cancellationToken = default` overloads validate `instrument` with `ArgumentNullException.ThrowIfNull(instrument)` and validate `count` on `GetCandlesAsync` with `ArgumentOutOfRangeException.ThrowIfLessThan(count, 1)` (matching the `count` rule of the string versions); string overloads keep `ArgumentException.ThrowIfNullOrWhiteSpace(symbol)`.
 - Unit tests verify canonical calls pass the translated ticker/contract to the underlying `HttpMessageHandler` / fake `IInteractiveBrokersClient`, and that custom translators are honored.
 - All public types and members have XML documentation; build has 0 warnings, 0 errors.
 
@@ -31,7 +32,7 @@ Expose `CanonicalInstrument` overloads on both market-data providers via `ICanon
 
 ## Architecture impact
 
-Adds the `ICanonicalMarketDataProvider` interface and injects `ISymbolTranslator` into both providers, as documented in `ARCHITECTURE.md` ("Planned symbol layer", "Dependency direction").
+Adds the `ICanonicalMarketDataProvider` interface and injects `ISymbolTranslator` into both providers, as documented in `ARCHITECTURE.md` ("Canonical symbol layer", "Dependency direction").
 
 ## Dependencies and order
 

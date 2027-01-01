@@ -33,7 +33,7 @@ Provide two immutable, validated record types in `OpenQuant.Symbols`: `Canonical
 
 ## Architecture impact
 
-Creates the `OpenQuant.Symbols` foundation documented in `ARCHITECTURE.md` ("Planned symbol layer"). No changes to existing types.
+Creates the `OpenQuant.Symbols` foundation documented in `ARCHITECTURE.md` ("Canonical symbol layer"). No changes to existing public types (`OptionRight` reuses `OpenQuant.Models.OptionRight`).
 
 ## Dependencies and order
 

@@ -100,7 +100,7 @@ public interface IIbContractTranslator
     CanonicalInstrument FromIbContract(IBApi.Contract contract);
 }
 
-public interface ISymbolTranslator : IYahooSymbolTranslator, IIbContractTranslator;
+public interface ISymbolTranslator : IYahooSymbolTranslator, IIbContractTranslator { }
 
 public sealed class DefaultSymbolTranslator : ISymbolTranslator
 {
@@ -170,9 +170,9 @@ Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaul
 7. **Futures** (`CanonicalInstrument.AssetClass == Future`):
    - IB: `Symbol = root`, `SecType = "FUT"`, `Currency = canonical.Currency ?? "USD"`, `Exchange = mapped IB exchange (CME -> "CME", NQ -> "CME", YM -> "CBOT", CL -> "NYMEX", GC -> "COMEX")`, `LastTradeDateOrContractMonth = Expiration.ToString("yyyyMMdd", InvariantCulture)`.
    - Yahoo: curated `ES -> ES=F`, `NQ -> NQ=F`, `YM -> YM=F`, `CL -> CL=F`, `GC -> GC=F`; unmapped root throws.
-   - Reverse IB `FUT` for mapped exchanges; reverse Yahoo `...=F` for mapped roots.
+   - Reverse IB `FUT` for mapped exchanges (accepts `yyyyMMdd` or `yyyyMM` `LastTradeDateOrContractMonth`; month-only normalizes to the 1st of the month); reverse Yahoo `...=F` for mapped roots.
 
-Any unmapped, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol` and a descriptive message. Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException`.
+Any unmapped, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol` and a descriptive message (inner `ArgumentException`s from model validation are wrapped in `SymbolTranslationException` by both `FromYahooSymbol` and `FromIbContract`). Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException`. Yahoo reverse parsing (`FromYahooSymbol`) is case-insensitive across all ticker categories (e.g. `brk-b`, `btc-usd`, `eurusd=x`, `es=f`, `sap.de`).
 
 ## Milestones
 
@@ -195,7 +195,7 @@ Any unmapped, ambiguous, or malformed input throws `SymbolTranslationException` 
 ## Dependency order and parallel tracks
 
 - **Track A (start now):** T01, T03 (against the locked API contract), T04 (against the locked API contract) can run in parallel because their file ownership is disjoint.
-- **Track B (after T01):** T02 implements the translator against the real `CanonicalSymbol` type.
+- **Track B (after T01):** T02 implements the translator against the real `CanonicalSymbol` and `CanonicalInstrument` types.
 - **Sequential gate:** T05 runs only after T01–T04 are on disk and building cleanly.
 
 ## Decision log

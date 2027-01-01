@@ -18,9 +18,9 @@ Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` w
   - Index table (5 entries), both directions.
   - Generic FX `<BASE>.<QUOTE>` and crypto `<BASE>.<QUOTE>` rules, both directions.
   - Options -> IB `Contract` (expiry `yyyyMMdd`, right `C`/`P`, default multiplier `"100"` when `Multiplier` is null; custom `Multiplier` supported); Yahoo throws `SymbolTranslationException`.
-  - Futures -> IB `Contract` (mapped exchange, expiry `yyyyMMdd`) and Yahoo `...=F` for curated roots (`ES`, `NQ`, `YM`, `CL`, `GC`); unmapped throws.
+  - Futures -> IB `Contract` (mapped exchange, expiry `yyyyMMdd`) and Yahoo `...=F` for curated roots (`ES`, `NQ`, `YM`, `CL`, `GC`); unmapped throws. Reverse IB `FUT` accepts `yyyyMMdd` or `yyyyMM` `LastTradeDateOrContractMonth` (month-only normalizes to the 1st of the month).
 - `CanonicalInstrument.Symbol` on reverse results is a `CanonicalSymbol` (ticker-only, no asset class or derivative fields).
-- Unsupported, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol`. Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException` with `Symbol` set.
+- Unsupported, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol` (inner `ArgumentException`s from model validation are wrapped in `SymbolTranslationException` by `FromYahooSymbol` and `FromIbContract`). Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException` with `Symbol` set. Yahoo reverse parsing (`FromYahooSymbol`) is case-insensitive across all ticker categories (`brk-b`, `btc-usd`, `eurusd=x`, `es=f`, `sap.de`).
 - Round-trip tests pass for supported cases in both directions.
 - Null arguments to public methods throw `ArgumentNullException`.
 - All public types and members have XML documentation; build has 0 warnings, 0 errors.
@@ -35,7 +35,7 @@ Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` w
 
 ## Architecture impact
 
-Implements the translation layer described in `ARCHITECTURE.md` ("Planned symbol layer" and "Design rules"). No changes to existing providers.
+Implements the translation layer described in `ARCHITECTURE.md` ("Canonical symbol layer" and "Design rules"). Adds no dependencies to existing providers.
 
 ## Dependencies and order
 
