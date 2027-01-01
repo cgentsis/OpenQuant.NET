@@ -1169,6 +1169,219 @@ public class EWrapperImplTests
     }
 
     [Fact]
+    public async Task ContractDetailsAndContractDetailsEnd_CompletesWithDetails()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(400);
+
+        var contractDetails1 = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 },
+            MarketName = "AAPL",
+            MinTick = 0.01,
+            OrderTypes = "AGGORDER,BAG,OPTVOL",
+        };
+
+        var contractDetails2 = new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 },
+            MarketName = "AAPL",
+            MinTick = 0.01,
+            OrderTypes = "AGGORDER",
+        };
+
+        wrapper.contractDetails(400, contractDetails1);
+        wrapper.contractDetails(400, contractDetails2);
+        wrapper.contractDetailsEnd(400);
+
+        IReadOnlyList<ContractDetails> details = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(2, details.Count);
+        Assert.Equal(265598, details[0].Contract!.ConId);
+        Assert.Equal(265599, details[1].Contract!.ConId);
+    }
+
+    [Fact]
+    public async Task Error_FailsPendingContractDetailsRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(401);
+
+        wrapper.error(401, 200, "no security definition found");
+
+        IbApiErrorException exception =
+            await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+        Assert.Equal(200, exception.ErrorCode);
+        Assert.Contains("no security definition found", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SymbolSamples_CompletesWithDescriptions()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> task = wrapper.RequestSymbolSamplesAsync(402);
+
+        var contractDesc1 = new ContractDescription
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 },
+            DerivativeSecTypes = new[] { "OPT", "FUT" },
+        };
+
+        var contractDesc2 = new ContractDescription
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265599 },
+            DerivativeSecTypes = new[] { "OPT" },
+        };
+
+        wrapper.symbolSamples(402, new[] { contractDesc1, contractDesc2 });
+
+        ContractDescription[] descriptions = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(2, descriptions.Length);
+        Assert.Equal(265598, descriptions[0].Contract!.ConId);
+        Assert.Equal(265599, descriptions[1].Contract!.ConId);
+    }
+
+    [Fact]
+    public async Task SymbolSamples_MatchesByReqId_CompletesOnlyMatchingRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> task1 = wrapper.RequestSymbolSamplesAsync(1);
+        Task<ContractDescription[]> task2 = wrapper.RequestSymbolSamplesAsync(2);
+
+        // Only reqId 1 receives data — task 2 should remain incomplete.
+        var desc1 = new ContractDescription[]
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 } },
+        };
+        wrapper.symbolSamples(1, desc1);
+
+        ContractDescription[] result1 = await task1.WaitAsync(TestTimeout);
+        Assert.Single(result1);
+        Assert.Equal(265598, result1[0].Contract!.ConId);
+
+        // task2 should still be incomplete.
+        Assert.False(task2.IsCompleted);
+
+        // Now complete task 2.
+        var desc2 = new ContractDescription[]
+        {
+            new() { Contract = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", ConId = 272093 } },
+        };
+        wrapper.symbolSamples(2, desc2);
+
+        ContractDescription[] result2 = await task2.WaitAsync(TestTimeout);
+        Assert.Single(result2);
+        Assert.Equal(272093, result2[0].Contract!.ConId);
+    }
+
+    [Fact]
+    public async Task Error_FailsPendingSymbolSamplesRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> task = wrapper.RequestSymbolSamplesAsync(401);
+
+        wrapper.error(401, 200, "no security definition found");
+
+        IbApiErrorException exception =
+            await Assert.ThrowsAsync<IbApiErrorException>(() => task.WaitAsync(TestTimeout));
+        Assert.Equal(200, exception.ErrorCode);
+        Assert.Contains("no security definition found", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AbandonSymbolSamplesRequest_DoesNotCancelOtherRequests()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> taskA = wrapper.RequestSymbolSamplesAsync(10);
+        Task<ContractDescription[]> taskB = wrapper.RequestSymbolSamplesAsync(11);
+
+        // Abandon only request A.
+        wrapper.AbandonSymbolSamplesRequest(10);
+
+        // Task A should be canceled.
+        Assert.True(taskA.IsCanceled);
+
+        // Task B should still be pending.
+        Assert.False(taskB.IsCompleted);
+
+        // Complete request B.
+        var descB = new ContractDescription[]
+        {
+            new() { Contract = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", ConId = 272093 } },
+        };
+        wrapper.symbolSamples(11, descB);
+
+        ContractDescription[] resultB = await taskB.WaitAsync(TestTimeout);
+        Assert.Single(resultB);
+        Assert.Equal(272093, resultB[0].Contract!.ConId);
+    }
+
+    [Fact]
+    public async Task SymbolSamples_LateCallbackForAbandonedReqId_Ignored()
+    {
+        var wrapper = new EWrapperImpl();
+
+        // Request A (reqId 20), abandon it, then request B (reqId 21).
+        _ = wrapper.RequestSymbolSamplesAsync(20);
+        wrapper.AbandonSymbolSamplesRequest(20);
+        Task<ContractDescription[]> taskB = wrapper.RequestSymbolSamplesAsync(21);
+
+        // Late callback for abandoned reqId 20 — should be silently ignored.
+        var descA = new ContractDescription[]
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 } },
+        };
+        wrapper.symbolSamples(20, descA);
+
+        // Task B should still be incomplete.
+        Assert.False(taskB.IsCompleted);
+
+        // Complete task B.
+        var descB = new ContractDescription[]
+        {
+            new() { Contract = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", ConId = 272093 } },
+        };
+        wrapper.symbolSamples(21, descB);
+
+        ContractDescription[] resultB = await taskB.WaitAsync(TestTimeout);
+        Assert.Single(resultB);
+    }
+
+    [Fact]
+    public async Task FailAllPending_FailsSymbolSamplesRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> task = wrapper.RequestSymbolSamplesAsync(850);
+
+        wrapper.FailAllPending(new IOException("connection lost"));
+
+        await Assert.ThrowsAsync<IOException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task FailAllPending_AllowsSubsequentSymbolSamplesRequest()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> failed = wrapper.RequestSymbolSamplesAsync(860);
+
+        wrapper.FailAllPending(new IOException("connection lost"));
+        await Assert.ThrowsAsync<IOException>(() => failed.WaitAsync(TestTimeout));
+
+        // A new request should work without "already pending" error.
+        Task<ContractDescription[]> current = wrapper.RequestSymbolSamplesAsync(861);
+        var desc = new ContractDescription[]
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 } },
+        };
+        wrapper.symbolSamples(861, desc);
+
+        ContractDescription[] result = await current.WaitAsync(TestTimeout);
+        Assert.Single(result);
+        Assert.Equal(265598, result[0].Contract!.ConId);
+    }
+
+    [Fact]
     public async Task AccountDownloadEnd_OtherAccount_DoesNotCompleteRequest()
     {
         var wrapper = new EWrapperImpl();
@@ -1394,6 +1607,17 @@ public class EWrapperImplTests
             "100",
             new HashSet<string> { "20270115" },
             new HashSet<double> { 100 });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task AbandonContractDetailsRequest_CancelsPendingTask()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(500);
+
+        wrapper.AbandonContractDetailsRequest(500);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
     }
@@ -1687,6 +1911,39 @@ public class EWrapperImplTests
         {
             Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD" },
         });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task AbandonContractDetailsRequest_SubsequentCallbackIsIgnored()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<IReadOnlyList<ContractDetails>> task = wrapper.RequestContractDetailsAsync(501);
+
+        wrapper.AbandonContractDetailsRequest(501);
+
+        // A callback arriving after abandon should be safely ignored.
+        wrapper.contractDetails(501, new ContractDetails
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 },
+            MarketName = "AAPL", MinTick = 0.01, OrderTypes = "AGGORDER",
+        });
+        wrapper.contractDetailsEnd(501);
+
+        // The task should be canceled, not completed with results.
+        OperationCanceledException ex =
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+        Assert.NotNull(ex);
+    }
+
+    [Fact]
+    public async Task AbandonSymbolSamplesRequest_CancelsPendingTask()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> task = wrapper.RequestSymbolSamplesAsync(870);
+
+        wrapper.AbandonSymbolSamplesRequest(870);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
     }
@@ -2237,6 +2494,28 @@ public class EWrapperImplTests
         Assert.Equal(68.65, snapshot.bid);
         Assert.Equal(72.65, snapshot.ask);
         Assert.Null(snapshot.last);
+    }
+
+    [Fact]
+    public async Task AbandonSymbolSamplesRequest_SubsequentCallbackIsIgnored()
+    {
+        var wrapper = new EWrapperImpl();
+        Task<ContractDescription[]> task = wrapper.RequestSymbolSamplesAsync(501);
+
+        wrapper.AbandonSymbolSamplesRequest(501);
+
+        // A callback arriving after abandon should be safely ignored.
+        var contractDesc = new ContractDescription
+        {
+            Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 },
+            DerivativeSecTypes = new[] { "OPT" },
+        };
+        wrapper.symbolSamples(501, new[] { contractDesc });
+
+        // The task should be canceled, not completed with results.
+        OperationCanceledException ex =
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeout));
+        Assert.NotNull(ex);
     }
 
     private static Execution CreateExecution(string execId, string account, string time = "20240101 09:30:00") =>

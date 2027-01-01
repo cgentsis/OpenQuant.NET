@@ -476,6 +476,170 @@ public class MyCustomProvider : IMarketDataProvider
 }
 ```
 
+## Canonical Symbols and Instruments
+
+The `OpenQuant.Symbols` namespace defines two types for provider-neutral symbol resolution:
+
+- **`CanonicalSymbol`** — ticker/listing identity only: a `Root` (e.g. `MSFT`, `BRK.B`, `EUR.USD`), optional `Currency` (ISO 4217, uppercase), and optional `ExchangeMic` (ISO 10383, 4 chars). Never carries asset class, expiration, strike, right, or multiplier.
+- **`CanonicalInstrument`** — composes a `CanonicalSymbol` with an `AssetClass` and optional contract terms (`Expiration`, `Strike`, `Right`, `Multiplier`). All provider-facing APIs accept `CanonicalInstrument`.
+
+Class shares use `.` in the canonical root (`BRK.B`); the default translator converts this to `-` for Yahoo (`BRK-B`) and to a space for IB (`BRK B`).
+
+### `CanonicalSymbol` fields
+
+| Property | Type | Description |
+|---|---|---|
+| `Root` | `string` | Uppercased ticker root (e.g. `AAPL`, `BRK.B`, `EUR.USD`) |
+| `Currency` | `string?` | ISO 4217 currency code (3 uppercase ASCII letters), or `null` |
+| `ExchangeMic` | `string?` | ISO 10383 MIC code (4 uppercase ASCII letters/digits), or `null` = home listing |
+
+### `CanonicalInstrument` fields
+
+| Property | Type | Description |
+|---|---|---|
+| `Symbol` | `CanonicalSymbol` | Ticker/listing identity (root, currency, MIC) |
+| `Root` | `string` | Convenience pass-through to `Symbol.Root` |
+| `Currency` | `string?` | Convenience pass-through to `Symbol.Currency` |
+| `ExchangeMic` | `string?` | Convenience pass-through to `Symbol.ExchangeMic` |
+| `AssetClass` | `AssetClass` | `Stock`, `Index`, `Option`, `Future`, `Forex`, or `Crypto` |
+| `Expiration` | `DateOnly?` | Contract expiration date (options, futures) |
+| `Strike` | `decimal?` | Option strike price |
+| `Right` | `OptionRight?` | `Call` or `Put` (option only) |
+| `Multiplier` | `string?` | Contract multiplier (e.g. `"100"` for equity options) |
+
+### Constructing instruments
+
+**Convenience constructor** — all parameters in one call:
+
+```csharp
+var aapl = new CanonicalInstrument("AAPL");
+var eurUsd = new CanonicalInstrument("EUR.USD", AssetClass.Forex, "USD");
+```
+
+**Composition** — share a `CanonicalSymbol` across multiple instruments:
+
+```csharp
+using OpenQuant.Models;  // for OptionRight
+
+var msft = new CanonicalSymbol("MSFT", "USD");
+
+// Stock (default AssetClass.Stock)
+var msftStock = new CanonicalInstrument(msft);
+
+// Option
+var msftCall = new CanonicalInstrument(
+    msft,
+    AssetClass.Option,
+    expiration: new DateOnly(2027, 6, 18),
+    strike: 200m,
+    right: OptionRight.Call);
+```
+
+Extracting the ticker from a reverse-mapped result:
+
+```csharp
+var instrument = DefaultSymbolTranslator.Instance.FromYahooSymbol("BRK-B");
+CanonicalSymbol ticker = instrument.Symbol;  // Root = "BRK.B"
+```
+
+### Examples
+
+Both providers implement `ICanonicalMarketDataProvider` (which extends `IMarketDataProvider`) and accept an optional `ISymbolTranslator` in their constructors. When omitted, both use `DefaultSymbolTranslator.Instance`.
+
+#### Yahoo Finance
+
+```csharp
+using OpenQuant;
+using OpenQuant.Symbols;
+using OpenQuant.Providers.YahooFinance;
+
+using var httpClient = new HttpClient();
+var provider = new YahooFinanceProvider(httpClient);
+
+// US stock with class share
+var brkB = new CanonicalInstrument("BRK.B");
+var candles = await provider.GetHistoricalCandlesAsync(
+    brkB,
+    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+    to: DateTimeOffset.UtcNow);
+
+// FX pair (currency is the quote)
+var eurUsd = new CanonicalInstrument("EUR.USD", AssetClass.Forex, "USD");
+var latest = await provider.GetLatestCandleAsync(eurUsd);
+
+// Crypto (currency is the quote)
+var btcUsd = new CanonicalInstrument("BTC.USD", AssetClass.Crypto, "USD");
+var recent = await provider.GetCandlesAsync(btcUsd, DateTimeOffset.UtcNow, count: 30);
+```
+
+#### Interactive Brokers
+
+```csharp
+using OpenQuant;
+using OpenQuant.Models;
+using OpenQuant.Symbols;
+using OpenQuant.Providers.InteractiveBrokers;
+
+var connectionInfo = new IbConnectionInfo
+{
+    Host = "127.0.0.1",
+    Port = 7497,          // TWS live: 7496, TWS paper: 7497, IB Gateway live: 4001, IB Gateway paper: 4002
+    ClientId = 1,
+};
+
+using var client = new InteractiveBrokersClient();
+var provider = new TwsHistoricalDataProvider(client, connectionInfo);
+
+// US stock
+var aapl = new CanonicalInstrument("AAPL");
+var candles = await provider.GetHistoricalCandlesAsync(
+    aapl,
+    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
+    to: DateTimeOffset.UtcNow);
+
+// International equity (curated MIC table)
+var nestle = new CanonicalInstrument("NESN", AssetClass.Stock, "CHF", "XSWX");
+var latest = await provider.GetLatestCandleAsync(nestle);
+
+// Option (IB only — Yahoo Finance does not support option history)
+var msft = new CanonicalSymbol("MSFT", "USD");
+var option = new CanonicalInstrument(
+    msft,
+    AssetClass.Option,
+    expiration: new DateOnly(2027, 6, 18),
+    strike: 200m,
+    right: OptionRight.Call);
+// Query within the option's listed lifetime; expired contracts require IncludeExpired=true
+// (not set by default) so the window should fall between from and the expiry date.
+var optionCandles = await provider.GetHistoricalCandlesAsync(option,
+    from: new DateTimeOffset(2027, 5, 3, 0, 0, 0, TimeSpan.Zero),
+    to: new DateTimeOffset(2027, 6, 17, 0, 0, 0, TimeSpan.Zero));
+```
+
+### Mapping rules summary
+
+| Category | Canonical instrument mapping (from `CanonicalInstrument.Root`) | Yahoo Finance ticker | IB `Contract` |
+|---|---|---|---|
+| US stocks | `Root` (e.g. `AAPL`, `BRK.B`) | `BRK-B` (dot → dash) | `BRK B` / `STK` / `USD` / `SMART` |
+| International equities | `Root` + `Symbol.ExchangeMic` | `root.suffix` (curated table) | `root` / `STK` / mapped exchange & currency |
+| Indices | `Root` (e.g. `SPX`, `NDX`) | `^GSPC`, `^NDX`, etc. | `SPX` / `IND` / `CBOE` / `USD` |
+| FX | `BASE.QUOTE` | `BASEQUOTE=X` | `BASE.QUOTE` / `CASH` / `IDEALPRO` |
+| Crypto | `BASE.QUOTE` | `BASE-QUOTE` | `BASE` / `CRYPTO` / `PAXOS` / `QUOTE` |
+| Options | `Root` + `AssetClass.Option` + terms | **Unsupported** — throws `SymbolTranslationException` | `OPT` / `SMART` / `USD` + fields |
+| Futures | `Root` + `AssetClass.Future` + `Expiration` | `ES=F`, `CL=F`, etc. (curated) | `FUT` / exchange + `LastTradeDate` |
+
+Full mapping tables and design rationale are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+### Important notes
+
+- **Existing `string` overloads are unchanged.** Calls to `GetHistoricalCandlesAsync("AAPL", ...)` still use the provider-native format (`BRK-B` on Yahoo, `BRK B` on IB). The canonical API is additive.
+- **Yahoo Finance option history is unsupported.** Calling `GetHistoricalCandlesAsync` with an `Option` `CanonicalInstrument` on `YahooFinanceProvider` throws `SymbolTranslationException`. Yahoo's chart API does not provide option-chain data.
+- **Custom mappings.** Inject an `ISymbolTranslator` into either provider constructor to override the default translation rules for your needs.
+- **IB crypto availability.** Historical crypto candles on IB depend on your account's data feed and permissions; translation is valid but live results may be empty.
+- **Yahoo reverse ticker parsing is case-insensitive.** `FromYahooSymbol` accepts upper- or lower-case inputs (e.g. `brk-b`, `btc-usd`, `eurusd=x`, `es=f`, `sap.de`). Forex roots are `BASE.QUOTE` 3-letter currency codes; crypto roots are `BASE.QUOTE` with a 2–6 character alphanumeric base and 3-letter currency quote (e.g. `BTC.USD`, `DOGE.USD`). Malformed inputs throw `SymbolTranslationException` with `Symbol` set.
+- **`ICanonicalMarketDataProvider` overloads take `CanonicalInstrument`.** To fetch candles for a plain ticker, wrap it as `new CanonicalInstrument(symbol)` for stocks (the default `AssetClass.Stock`). For indices, futures, and options, pass an explicit `AssetClass`.
+- **MIC round-trip limitation.** The translator does not preserve `ExchangeMic` on round-trips for Yahoo Finance tickers for non-international-equity symbols (Yahoo does not encode MIC codes in tickers). `FromYahooSymbol` returns `Symbol.ExchangeMic = null` for US stocks, class shares, indices, futures, FX, and crypto, but returns the curated MIC (e.g. `XETR` for `.DE` suffix) for international equities. For IB, `FromIbContract` with `SMART`/`USD` returns `Symbol.ExchangeMic = null` (home/default listing), so an explicit US MIC (`XNAS`/`ARCX`/`XNYS`) set on a canonical stock routed as `SMART` is not preserved on round-trip. Explicit US exchange names (`NYSE` → `XNYS`, `NASDAQ` → `XNAS`, `AMEX` → `ARCX`) and curated international exchanges do map back to their MIC.
+
 ## Project Structure
 
 ```
@@ -759,18 +923,20 @@ Unless noted otherwise, all properties below are required.
 
 ### `TwsHistoricalDataProvider`
 
-Implements `IMarketDataProvider` using the Interactive Brokers API. Defaults to US stock contracts (`SecType = "STK"`, `Currency = "USD"`, `Exchange = "SMART"`).
+Implements `ICanonicalMarketDataProvider` (which extends `IMarketDataProvider`) using the Interactive Brokers API. Defaults to US stock contracts (`SecType = "STK"`, `Currency = "USD"`, `Exchange = "SMART"`). Canonical overloads accept a `CanonicalInstrument`.
 
 | Member | Returns | Description |
 |---|---|---|
 | `Name` | `string` | Always `"Interactive Brokers"` |
-| `GetHistoricalCandlesAsync(symbol, from, to)` | `Task<IReadOnlyList<Candle>>` | Retrieve candles for a date range. `to` must be later than `from`. |
-| `GetCandlesAsync(symbol, asOf, count)` | `Task<IReadOnlyList<Candle>>` | Retrieve the last N trading-day candles up to a date. |
-| `GetLatestCandleAsync(symbol)` | `Task<Candle?>` | Retrieve the most recent candle. Uses a 2-hour lookback window. |
+| `GetHistoricalCandlesAsync(instrument, from, to)` | `Task<IReadOnlyList<Candle>>` | Retrieve candles for a date range. `to` must be later than `from`. |
+| `GetCandlesAsync(instrument, asOf, count)` | `Task<IReadOnlyList<Candle>>` | Retrieve the last N trading-day candles up to a date. |
+| `GetLatestCandleAsync(instrument)` | `Task<Candle?>` | Retrieve the most recent candle. Uses a 2-hour lookback window. |
+
+Constructor: `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null, IIbContractResolver? contractResolver = null)`.
 
 ### `InteractiveBrokersClient`
 
-Low-level client over the official OpenTws.IbApi library. Manages a single socket connection and translates IB callbacks into task-based methods.
+Low-level client over the official OpenTws.IbApi library. Manages a single socket connection and translates IB callbacks into task-based methods. Implements `IInteractiveBrokersClient` and `IIbContractResolver` (`ResolveContractAsync`).
 
 | Member | Returns | Description |
 |---|---|---|
@@ -782,6 +948,7 @@ Low-level client over the official OpenTws.IbApi library. Manages a single socke
 | `GetExecutionsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Full execution lots with commission and P&L |
 | `GetHistoricalCandlesAsync(connectionInfo, contract, from, to)` | `Task<IReadOnlyList<Candle>>` | Historical OHLCV for a specific `IBApi.Contract` |
 | `GetOptionPricesAsync(connectionInfo, symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes for a symbol |
+| `ResolveContractAsync(connectionInfo, contract, cancellationToken)` | `Task<Contract>` | Authoritative ConId resolution via `reqContractDetails` with `reqMatchingSymbols` fallback |
 
 ### `InteractiveBrokersProvider`
 
@@ -802,7 +969,7 @@ Implements `IPortfolioProvider` and `IOptionsProvider` using an `InteractiveBrok
 
 ### `YahooFinanceProvider`
 
-Implements `IMarketDataProvider` and `IOptionsProvider` using the Yahoo Finance v8 chart API and v7 options endpoint. Accepts an `HttpClient` and an optional `baseUri` override for testing.
+Implements `ICanonicalMarketDataProvider` (which extends `IMarketDataProvider`) and `IOptionsProvider` using the Yahoo Finance v8 chart API and v7 options endpoint. Canonical overloads accept a `CanonicalInstrument`. Accepts an `HttpClient` and optional `baseUri`, `retryOptions`, and `translator` parameters.
 
 | Member | Returns | Description |
 |---|---|---|

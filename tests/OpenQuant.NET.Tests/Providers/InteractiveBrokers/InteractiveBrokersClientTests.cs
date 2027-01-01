@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -9,6 +10,7 @@ using IBApi;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
 using OpenQuant.Providers.InteractiveBrokers;
+using OpenQuant.Symbols;
 
 using Xunit;
 
@@ -19,6 +21,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
 public class InteractiveBrokersClientTests
 {
     private static readonly IbConnectionInfo DummyConnection = new() { Host = "127.0.0.1", Port = 7496, ClientId = 1 };
+
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly DateTime PinnedNow = new(2025, 12, 30, 0, 0, 0, DateTimeKind.Utc);
 
@@ -48,6 +52,421 @@ public class InteractiveBrokersClientTests
         Assert.Null(exception);
     }
 
+    // FindUniqueMatch unit tests (accessed via internal static)
+    [Fact]
+    public void FindUniqueMatch_ExactSymbolMatch_ReturnsContract()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_NonMatchingSymbol_ReturnsNull()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.Null(match);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_MismatchedSecTypeOrCurrency_OrConIdZero_AreIgnored()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "EUR", Exchange = "SMART", ConId = 265599 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 0 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.Null(match);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_MultipleExchangesWithoutRequested_ThrowsAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Contains("265598", ex.Message);
+        Assert.Contains("265599", ex.Message);
+        Assert.Equal("AAPL", ex.Symbol);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_AmbiguousSmartMatches_ThrowsSymbolTranslationException()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265599 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Contains("SMART", ex.Message);
+        Assert.Contains("265598", ex.Message);
+        Assert.Contains("265599", ex.Message);
+        Assert.Equal("AAPL", ex.Symbol);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_DuplicateConId_DoesNotTriggerAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_CaseInsensitiveSecTypeAndCurrency_Matches()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265598 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "stk", "usd");
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_ClassShareDotSpace_Equivalence()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "BRK B", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 12345 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "BRK.B", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(12345, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_RequestedExchange_PicksCorrectExchange()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        var requested = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(265598, match.ConId);
+        Assert.Equal("NYSE", match.Exchange);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_MultipleNonSmartSameSymbol_ThrowsAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265599 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Equal("AAPL", ex.Symbol);
+        Assert.Contains("265598", ex.Message);
+        Assert.Contains("265599", ex.Message);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_SmartPreferredOverNonSmartWhenNoRequestedExchange()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 265599 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(265599, match.ConId);
+        Assert.Equal("SMART", match.Exchange);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_OptionStrikeFilter_SelectsCorrectContract()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 1001, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20260115" } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 1002, Strike = 160, Right = "C", LastTradeDateOrContractMonth = "20260115" } },
+        };
+
+        var requested = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20260115" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "OPT", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(1001, match.ConId);
+        Assert.Equal(150, match.Strike);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_OptionNoStrikeFilter_ThrowsOnDistinctConIds()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 1001, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20260115" } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 1002, Strike = 160, Right = "C", LastTradeDateOrContractMonth = "20260115" } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "OPT", "USD"));
+
+        Assert.Equal("AAPL", ex.Symbol);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_OptionRightFilter_SelectsCorrectContract()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 1001, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20260115" } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 1002, Strike = 150, Right = "P", LastTradeDateOrContractMonth = "20260115" } },
+        };
+
+        var requested = new Contract { Symbol = "AAPL", SecType = "OPT", Currency = "USD", Exchange = "SMART", Strike = 150, Right = "P", LastTradeDateOrContractMonth = "20260115" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "OPT", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(1002, match.ConId);
+        Assert.Equal("P", match.Right);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_NonMatchingSymbolOnNonSmart_IgnoresNonMatching()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPLX", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 265598 } },
+            new() { Contract = new Contract { Symbol = "AAPLY", SecType = "STK", Currency = "USD", Exchange = "BATS", ConId = 265599 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.Null(match);
+    }
+
+    // M1: Three or more ambiguous ConIds should throw (not return the 3rd).
+    [Fact]
+    public void FindUniqueMatch_ThreeRequestedExchangeConIds_ThrowsAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 101 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 102 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 103 } },
+        };
+
+        var requested = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE" };
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD", requested));
+
+        Assert.Equal("AAPL", ex.Symbol);
+        Assert.Contains("101", ex.Message);
+        Assert.Contains("102", ex.Message);
+        Assert.Contains("103", ex.Message);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_ThreeSmartConIds_ThrowsAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 101 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 102 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 103 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Equal("AAPL", ex.Symbol);
+        Assert.Contains("SMART", ex.Message);
+        Assert.Contains("101", ex.Message);
+        Assert.Contains("102", ex.Message);
+        Assert.Contains("103", ex.Message);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_ThreeMatchingSymbolConIds_ThrowsAmbiguity()
+    {
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 101 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA", ConId = 102 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "BATS", ConId = 103 } },
+        };
+
+        var ex = Assert.Throws<SymbolTranslationException>(() =>
+            InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD"));
+
+        Assert.Equal("AAPL", ex.Symbol);
+        Assert.Contains("101", ex.Message);
+        Assert.Contains("102", ex.Message);
+        Assert.Contains("103", ex.Message);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_CaseInsensitiveSmartExchange_RecognizedAsSmartTier()
+    {
+        // "smart" (lowercase) should be recognized as SMART tier and selected over NYSE.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "smart", ConId = 201 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 202 } },
+        };
+
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD");
+
+        Assert.NotNull(match);
+        Assert.Equal(201, match.ConId);
+        Assert.Equal("smart", match.Exchange);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_RequestedExchangeNoMatch_FallsBackToSmart()
+    {
+        // No contracts on requested exchange; should fall back to SMART.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 201 } },
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART", ConId = 202 } },
+        };
+
+        var requested = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(202, match.ConId);
+        Assert.Equal("SMART", match.Exchange);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_RequestedExchangeNoMatchNoSmart_ReturnsFallback()
+    {
+        // No contracts on requested exchange and no SMART; falls through to other exact-symbol matches.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 201 } },
+        };
+
+        var requested = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "ARCA" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "AAPL", "STK", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(201, match.ConId);
+    }
+
+    // M2: Expiry date matching fixes.
+    [Fact]
+    public void FindUniqueMatch_ExactDayExpiry_PrefersExactOverMonthOnly()
+    {
+        // Requested 8-char expiry; should prefer exact 8-char match over month-only.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 201, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270618" } },
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 202, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "202706" } },
+        };
+
+        var requested = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270618" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "SPX", "OPT", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(201, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_ExactDayExpiry_MonthOnlyFallback_Matches()
+    {
+        // Requested 8-char expiry "20270618" but only a 6-char contract "202706" exists → matches via month fallback.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 201, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "202706" } },
+        };
+
+        var requested = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270618" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "SPX", "OPT", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(201, match.ConId);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_ExactDayExpiry_DifferentMonths_ReturnsNull()
+    {
+        // Two 8-char expirities in month 202706, requested day is in month 202707 → no match.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 201, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270618" } },
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 202, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270625" } },
+        };
+
+        var requested = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270715" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "SPX", "OPT", "USD", requested);
+
+        // Neither matches the requested day, and both are in month 202706 which doesn't match 202707 → filtered empty.
+        Assert.Null(match);
+    }
+
+    [Fact]
+    public void FindUniqueMatch_ExactDayExpiry_OneExactMatch_ReturnsExact()
+    {
+        // Two 8-char expirities, only one matches requested day → returns the exact match.
+        var details = new List<ContractDetails>
+        {
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 201, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270618" } },
+            new() { Contract = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", ConId = 202, Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270625" } },
+        };
+
+        var requested = new Contract { Symbol = "SPX", SecType = "OPT", Currency = "USD", Exchange = "SMART", Strike = 150, Right = "C", LastTradeDateOrContractMonth = "20270618" };
+        Contract? match = InteractiveBrokersClient.FindUniqueMatch(details, "SPX", "OPT", "USD", requested);
+
+        Assert.NotNull(match);
+        Assert.Equal(201, match.ConId);
+    }
+
     [Fact]
     public async Task Connect_ToClosedPort_ThrowsInvalidOperationException()
     {
@@ -56,9 +475,36 @@ public class InteractiveBrokersClientTests
         var connection = new IbConnectionInfo { Host = "127.0.0.1", Port = port, ClientId = 1 };
 
         InvalidOperationException exception =
-            await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetOpenOrdersAsync(connection));
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => client.GetOpenOrdersAsync(connection));
 
         Assert.Contains("Failed to connect", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EnsureConnectedAsync_HonorsTimeout()
+    {
+        // Verify that EnsureConnectedAsync respects the connect timeout when IsSocketConnected()
+        // returns false (simulating a socket that never completes the connection).
+        // Use a test subclass that overrides IsSocketConnected to return false.
+        using var client = new HangingConnectInteractiveBrokersClient(TimeSpan.FromMilliseconds(300));
+        var connection = new IbConnectionInfo { Host = "127.0.0.1", Port = 7496, ClientId = 1 };
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        InvalidOperationException exception =
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => client.EnsureConnectedAsync(connection, CancellationToken.None));
+
+        sw.Stop();
+
+        Assert.Contains("Failed to connect", exception.Message, StringComparison.Ordinal);
+        Assert.True(
+            sw.Elapsed >= TimeSpan.FromMilliseconds(250),
+            $"Connection attempt completed too quickly ({sw.Elapsed.TotalMilliseconds:F0}ms) instead of waiting for the {TimeSpan.FromMilliseconds(300).TotalMilliseconds:F0}ms timeout");
+        Assert.True(
+            sw.Elapsed < TimeSpan.FromSeconds(5),
+            $"Connection attempt hung for {sw.Elapsed.TotalMilliseconds:F0}ms instead of respecting the timeout");
     }
 
     [Fact]
@@ -588,6 +1034,377 @@ public class InteractiveBrokersClientTests
         Assert.Equal(0, client.ContractDetailsRequestCount);
     }
 
+    [Fact]
+    public async Task ResolveContractAsync_ConcurrentMatchingSymbolsFallbacks_SucceedIndependently()
+    {
+        // Two concurrent ResolveContractAsync calls should each succeed
+        // with their own matching contracts, even when completed out of order.
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var contractA = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+        var contractB = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+
+        var taskA = client.ResolveContractAsync(DummyConnection, contractA, CancellationToken.None);
+        var taskB = client.ResolveContractAsync(DummyConnection, contractB, CancellationToken.None);
+
+        // Both should have sent reqContractDetails. Complete them with empty results to trigger fallback.
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cdA));
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cdB));
+        client.Wrapper.contractDetailsEnd(cdA.reqId);
+        client.Wrapper.contractDetailsEnd(cdB.reqId);
+
+        // Wait for both matching symbols requests to be registered.
+        await client.WaitForMatchingSymbolsSent(2, TestTimeout);
+
+        // Match reqIds to tasks by pattern.
+        var allSyms = new List<(int reqId, string pattern)>();
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var s1));
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var s2));
+        allSyms.Add(s1);
+        allSyms.Add(s2);
+
+        var symA = allSyms.First(s => s.pattern == "AAPL").reqId;
+        var symB = allSyms.First(s => s.pattern == "MSFT").reqId;
+
+        var descA = new[] { new ContractDescription { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 265598 } } };
+        var descB = new[] { new ContractDescription { Contract = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", ConId = 272093 } } };
+
+        // Complete out of order: B first, then A.
+        client.Wrapper.symbolSamples(symB, descB);
+        client.Wrapper.symbolSamples(symA, descA);
+
+        var resolvedA = await taskA.WaitAsync(TestTimeout);
+        var resolvedB = await taskB.WaitAsync(TestTimeout);
+
+        Assert.Equal(265598, resolvedA.ConId);
+        Assert.Equal("AAPL", resolvedA.Symbol);
+        Assert.Equal(272093, resolvedB.ConId);
+        Assert.Equal("MSFT", resolvedB.Symbol);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_TwsError200_ThrowsIbApiErrorException()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var contractA = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+        var taskA = client.ResolveContractAsync(DummyConnection, contractA, CancellationToken.None);
+
+        // Complete reqContractDetails with empty → triggers fallback.
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        // Wait for fallback reqMatchingSymbols.
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym));
+
+        // TWS error 200 on the fallback request.
+        client.Wrapper.error(sym.reqId, 200, "No security definition has been found");
+
+        var ex = await Assert.ThrowsAsync<IbApiErrorException>(() => taskA.WaitAsync(TestTimeout));
+        Assert.Equal(200, ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_LateCallbackOnAbandonedReqId_DoesNotComplete()
+    {
+        // Verify that abandoned reqIds do not leak to later requests.
+        // Simulate SendMatchingSymbolsRequest throwing (production calls AbandonSymbolSamplesRequest then rethrows),
+        // then verify taskA faults and taskB is unaffected by a stale callback on the old reqId.
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var contractA = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+        var contractB = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+
+        client.ThrowOnMatchingSymbolsSend = true;
+
+        var taskA = client.ResolveContractAsync(DummyConnection, contractA, CancellationToken.None);
+
+        // Complete reqContractDetails with empty → triggers fallback.
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd1));
+        client.Wrapper.contractDetailsEnd(cd1.reqId);
+
+        // Wait for fallback reqMatchingSymbols.
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym1));
+
+        // sym1.reqId is the abandoned reqId; production threw after recording it.
+
+        // taskA should fault with the InvalidOperationException from SendMatchingSymbolsRequest.
+        var ex1 = await Assert.ThrowsAsync<InvalidOperationException>(() => taskA.WaitAsync(TestTimeout));
+        Assert.Contains("Simulated", ex1.Message, StringComparison.Ordinal);
+
+        // Verify the abandoned reqId no longer has a pending symbol samples request.
+        Assert.False(client.Wrapper.HasPendingSymbolSamplesRequest(sym1.reqId));
+
+        // Now set ThrowOnMatchingSymbolsSend = false and start taskB.
+        client.ThrowOnMatchingSymbolsSend = false;
+
+        var taskB = client.ResolveContractAsync(DummyConnection, contractB, CancellationToken.None);
+
+        // Complete reqContractDetails with empty → triggers fallback.
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd2));
+        client.Wrapper.contractDetailsEnd(cd2.reqId);
+
+        // Wait for fallback reqMatchingSymbols.
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym2));
+        var reqId2 = sym2.reqId;
+
+        // Deliver a LATE stale callback on the OLD abandoned reqId1.
+        var staleDesc = new[] { new ContractDescription { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 111111 } } };
+        client.Wrapper.symbolSamples(sym1.reqId, staleDesc);
+
+        // taskB should NOT be completed by the stale callback.
+        Assert.False(taskB.IsCompleted);
+
+        // Deliver matching descriptions on reqId2.
+        var correctDescB = new[] { new ContractDescription { Contract = new Contract { Symbol = "MSFT", SecType = "STK", Currency = "USD", ConId = 272093 } } };
+        client.Wrapper.symbolSamples(reqId2, correctDescB);
+
+        var resolvedB = await taskB.WaitAsync(TestTimeout);
+        Assert.Equal(272093, resolvedB.ConId);
+        Assert.Equal("MSFT", resolvedB.Symbol);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_RequestedExchangeAmbiguity_ThrowsWithSymbol()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var contractA = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE" };
+        var taskA = client.ResolveContractAsync(DummyConnection, contractA, CancellationToken.None);
+
+        // Provide two distinct ConIds on the requested exchange.
+        var contractDetailsArray = new[]
+        {
+            new ContractDetails { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 101 } },
+            new ContractDetails { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "NYSE", ConId = 102 } },
+        };
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        client.Wrapper.contractDetails(cd.reqId, contractDetailsArray[0]);
+        client.Wrapper.contractDetails(cd.reqId, contractDetailsArray[1]);
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        var ex = await Assert.ThrowsAsync<SymbolTranslationException>(() => taskA.WaitAsync(TestTimeout));
+        Assert.Equal("AAPL", ex.Symbol);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_MatchingSymbolsAmbiguity_ThrowsWithSymbol()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var contractA = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+        var taskA = client.ResolveContractAsync(DummyConnection, contractA, CancellationToken.None);
+
+        // Empty contract details → triggers fallback.
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym));
+
+        // Two distinct ConIds via symbolSamples → ambiguity.
+        var ambiguityDescs = new[] { new ContractDescription { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 101 } }, new ContractDescription { Contract = new Contract { Symbol = "AAPL", SecType = "STK", Currency = "USD", ConId = 102 } } };
+        client.Wrapper.symbolSamples(sym.reqId, ambiguityDescs);
+
+        var ex = await Assert.ThrowsAsync<SymbolTranslationException>(() => taskA.WaitAsync(TestTimeout));
+        Assert.Equal("AAPL", ex.Symbol);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_MatchingSymbolsNoMatch_ThrowsWithSymbol()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var contractA = new Contract { Symbol = "UNKNOWN", SecType = "STK", Currency = "USD", Exchange = "SMART" };
+        var taskA = client.ResolveContractAsync(DummyConnection, contractA, CancellationToken.None);
+
+        // Empty contract details → triggers fallback.
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym));
+
+        // Empty symbol samples → no match.
+        client.Wrapper.symbolSamples(sym.reqId, Array.Empty<ContractDescription>());
+
+        var ex = await Assert.ThrowsAsync<SymbolTranslationException>(() => taskA.WaitAsync(TestTimeout));
+        Assert.Equal("UNKNOWN", ex.Symbol);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_OptionContractDetailsMatch_PreservesStrikeRightExpiryAndMultiplier()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var candidate = new Contract
+        {
+            Symbol = "SPY",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            Strike = 500,
+            Right = "C",
+            LastTradeDateOrContractMonth = "20270618",
+            Multiplier = "100",
+        };
+        var task = client.ResolveContractAsync(DummyConnection, candidate, CancellationToken.None);
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        var detailsArray = new[]
+        {
+            new ContractDetails
+            {
+                Contract = new Contract
+                {
+                    ConId = 5001,
+                    Symbol = "SPY",
+                    SecType = "OPT",
+                    Currency = "USD",
+                    Exchange = "SMART",
+                    Strike = 500,
+                    Right = "C",
+                    LastTradeDateOrContractMonth = "20270618",
+                    Multiplier = "100",
+                    TradingClass = "SPY",
+                },
+            },
+        };
+        client.Wrapper.contractDetails(cd.reqId, detailsArray[0]);
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        Contract resolved = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(5001, resolved.ConId);
+        Assert.Equal(500d, resolved.Strike);
+        Assert.Equal("C", resolved.Right);
+        Assert.Equal("20270618", resolved.LastTradeDateOrContractMonth);
+        Assert.Equal("100", resolved.Multiplier);
+        Assert.Equal("SPY", resolved.TradingClass);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_OptionMatchingSymbolsFallback_PreservesStrikeRightExpiryAndMultiplier()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var candidate = new Contract
+        {
+            Symbol = "SPY",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            Strike = 500,
+            Right = "P",
+            LastTradeDateOrContractMonth = "20270618",
+            Multiplier = "100",
+        };
+        var task = client.ResolveContractAsync(DummyConnection, candidate, CancellationToken.None);
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym));
+
+        var descriptions = new[]
+        {
+            new ContractDescription
+            {
+                Contract = new Contract
+                {
+                    ConId = 5002,
+                    Symbol = "SPY",
+                    SecType = "OPT",
+                    Currency = "USD",
+                    Exchange = "SMART",
+                },
+            },
+        };
+        client.Wrapper.symbolSamples(sym.reqId, descriptions);
+
+        Contract resolved = await task.WaitAsync(TestTimeout);
+
+        // When the matching-symbols description omits derivative terms, fall back to the candidate's terms.
+        Assert.Equal(5002, resolved.ConId);
+        Assert.Equal(500d, resolved.Strike);
+        Assert.Equal("P", resolved.Right);
+        Assert.Equal("20270618", resolved.LastTradeDateOrContractMonth);
+        Assert.Equal("100", resolved.Multiplier);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_FutureContractDetailsMatch_PreservesContractMonth()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var candidate = new Contract
+        {
+            Symbol = "ES",
+            SecType = "FUT",
+            Currency = "USD",
+            Exchange = "CME",
+            LastTradeDateOrContractMonth = "20270618",
+        };
+        var task = client.ResolveContractAsync(DummyConnection, candidate, CancellationToken.None);
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        var futureDetail = new ContractDetails
+        {
+            Contract = new Contract
+            {
+                ConId = 6001,
+                Symbol = "ES",
+                SecType = "FUT",
+                Currency = "USD",
+                Exchange = "CME",
+                LastTradeDateOrContractMonth = "20270618",
+            },
+        };
+        client.Wrapper.contractDetails(cd.reqId, futureDetail);
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        Contract resolved = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(6001, resolved.ConId);
+        Assert.Equal("ES", resolved.Symbol);
+        Assert.Equal("20270618", resolved.LastTradeDateOrContractMonth);
+        Assert.Equal("CME", resolved.Exchange);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_NullCandidate_ThrowsArgumentNullExceptionWithoutSending()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ResolveContractAsync(DummyConnection, null!, CancellationToken.None));
+
+        Assert.True(client.RecordedContractDetailsRequests.IsEmpty);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_InvalidCandidateFields_ThrowArgumentExceptionWithoutSending()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+        var nullSecType = new Contract { Symbol = "AAPL", SecType = null!, Currency = "USD" };
+        var blankCurrency = new Contract { Symbol = "AAPL", SecType = "STK", Currency = " " };
+        var nullSymbol = new Contract { Symbol = null!, SecType = "STK", Currency = "USD" };
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ResolveContractAsync(DummyConnection, nullSecType, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => client.ResolveContractAsync(DummyConnection, blankCurrency, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ResolveContractAsync(DummyConnection, nullSymbol, CancellationToken.None));
+
+        Assert.True(client.RecordedContractDetailsRequests.IsEmpty);
+    }
+
     private static ContractDetails CreateDetails(int conId, double strike, string? right, string expiry)
     {
         return new ContractDetails
@@ -642,6 +1459,58 @@ public class InteractiveBrokersClientTests
         finally
         {
             listener.Stop();
+        }
+    }
+
+    /// <summary>
+    /// A test subclass that provides test seams for <c>ResolveContractAsync</c> by intercepting
+    /// socket requests and exposing the wrapper for driving callbacks.
+    /// </summary>
+    private sealed class SeamedInteractiveBrokersClient : InteractiveBrokersClient
+    {
+        private readonly ConcurrentQueue<(int reqId, Contract contract)> _contractDetailsRequests = new();
+        private readonly ConcurrentQueue<(int reqId, string pattern)> _matchingSymbolsRequests = new();
+        private readonly SemaphoreSlim _matchingSymbolsSemaphore = new(0, int.MaxValue);
+
+        public SeamedInteractiveBrokersClient()
+            : base(TimeSpan.FromSeconds(5))
+        {
+        }
+
+        public ConcurrentQueue<(int reqId, Contract contract)> RecordedContractDetailsRequests => _contractDetailsRequests;
+
+        public ConcurrentQueue<(int reqId, string pattern)> RecordedMatchingSymbolsRequests => _matchingSymbolsRequests;
+
+        public bool ThrowOnMatchingSymbolsSend { get; set; }
+
+        public async Task WaitForMatchingSymbolsSent(int count, TimeSpan timeout)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (!await _matchingSymbolsSemaphore.WaitAsync(timeout).ConfigureAwait(false))
+                {
+                    throw new TimeoutException($"Timed out waiting for matching symbols request #{i + 1}");
+                }
+            }
+        }
+
+        internal override Task EnsureConnectedAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+
+        internal override void SendContractDetailsRequest(int reqId, Contract contract)
+        {
+            _contractDetailsRequests.Enqueue((reqId, contract));
+        }
+
+        internal override void SendMatchingSymbolsRequest(int reqId, string pattern)
+        {
+            _matchingSymbolsRequests.Enqueue((reqId, pattern));
+            _matchingSymbolsSemaphore.Release();
+
+            if (ThrowOnMatchingSymbolsSend)
+            {
+                throw new InvalidOperationException("Simulated reqMatchingSymbols send failure.");
+            }
         }
     }
 
@@ -732,6 +1601,30 @@ public class InteractiveBrokersClientTests
             CancellationToken cancellationToken)
         {
             return _snapshot(reqId, contract, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A test subclass that simulates a hanging connection by making <c>eConnect</c> a no-op,
+    /// <c>IsSocketConnected</c> always return <c>false</c>, and disconnect a no-op.
+    /// </summary>
+    private sealed class HangingConnectInteractiveBrokersClient : InteractiveBrokersClient
+    {
+        public HangingConnectInteractiveBrokersClient(TimeSpan connectTimeout)
+            : base(connectTimeout)
+        {
+        }
+
+        internal override void ConnectSocket(string host, int port, int clientId)
+        {
+            // No-op — avoid opening a real socket.
+        }
+
+        internal override bool IsSocketConnected() => false;
+
+        internal override void DisconnectSocket()
+        {
+            // No-op — safe cleanup.
         }
     }
 }

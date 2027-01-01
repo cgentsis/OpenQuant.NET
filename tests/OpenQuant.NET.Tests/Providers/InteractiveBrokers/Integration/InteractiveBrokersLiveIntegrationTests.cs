@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using IBApi;
 using OpenQuant.Models;
 using OpenQuant.Providers.InteractiveBrokers;
+using OpenQuant.Symbols;
 using Xunit;
 
 namespace OpenQuant.Tests.Providers.InteractiveBrokers.Integration;
@@ -21,14 +21,25 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 {
     private static readonly TimeSpan MaximumExecutionAge = TimeSpan.FromDays(5 * 365);
 
-    /// <summary>Common contract used by all historical data tests.</summary>
-    private static readonly Contract AaplContract = new()
-    {
-        Symbol = "AAPL",
-        SecType = "STK",
-        Currency = "USD",
-        Exchange = "SMART",
-    };
+    /// <summary>Common canonical symbol used by all historical data tests.</summary>
+    private static readonly CanonicalInstrument AaplCanonicalInstrument = new("AAPL", AssetClass.Stock, "USD", "XNYS");
+
+    /// <summary>
+    /// Fixed past window for multi-asset IB tests. January 2025 had full trading coverage.
+    /// </summary>
+    private static readonly DateTimeOffset IbFixedFrom = new(2025, 1, 2, 0, 0, 0, TimeSpan.Zero);
+
+    private static readonly DateTimeOffset IbFixedTo = new(2025, 1, 31, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// Canonical symbol for Berkshire Hathaway Class B shares (confirmed available on TWS).
+    /// </summary>
+    private static readonly CanonicalInstrument BrkCanonicalInstrument = new("BRK.B", AssetClass.Stock, "USD", "XNYS");
+
+    /// <summary>
+    /// Canonical symbol for S&amp;P 500 Index (confirmed available on TWS).
+    /// </summary>
+    private static readonly CanonicalInstrument SpxCanonicalInstrument = new("SPX", AssetClass.Index, "USD", "XNYS");
 
     private readonly IbIntegrationFixture _fixture;
 
@@ -236,9 +247,9 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         DateTimeOffset to = DateTimeOffset.UtcNow;
         DateTimeOffset from = to.AddDays(-30);
 
-        IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
-            _fixture.Config.ToConnectionInfo(),
-            AaplContract,
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -275,9 +286,9 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         // and verify the latest is within range.
         try
         {
-            IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
-                _fixture.Config.ToConnectionInfo(),
-                AaplContract,
+            var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+            IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+                AaplCanonicalInstrument,
                 from,
                 to,
                 timeout.Token);
@@ -311,9 +322,9 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         try
         {
-            IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
-                _fixture.Config.ToConnectionInfo(),
-                AaplContract,
+            var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+            IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+                AaplCanonicalInstrument,
                 narrowFrom,
                 narrowTo,
                 timeout.Token);
@@ -336,23 +347,18 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         // Use a clearly invalid ticker — TWS may return an empty data set, garbage data,
         // or an error. All are acceptable behaviors for an unknown symbol.
-        Contract contract = new()
-        {
-            Symbol = "THISSYMBOLDOESNOTEXIST12345",
-            SecType = "STK",
-            Currency = "USD",
-            Exchange = "SMART",
-        };
+        var unavailableSymbol = new CanonicalInstrument("ZZZNOTREAL12345", AssetClass.Stock, "USD", "XNYS");
 
         DateTimeOffset to = DateTimeOffset.UtcNow;
         DateTimeOffset from = to.AddDays(-30);
 
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+
         // Accept either empty data, valid empty result, or an exception from IB's garbage.
         try
         {
-            IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
-                _fixture.Config.ToConnectionInfo(),
-                contract,
+            IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+                unavailableSymbol,
                 from,
                 to,
                 timeout.Token);
@@ -384,11 +390,11 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         await cts.CancelAsync();
 
         using var client = new InteractiveBrokersClient(_fixture.Config.ConnectTimeout);
+        var provider = new TwsHistoricalDataProvider(client, badConnection);
 
         var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => client.GetHistoricalCandlesAsync(
-                badConnection,
-                AaplContract,
+            () => provider.GetHistoricalCandlesAsync(
+                AaplCanonicalInstrument,
                 DateTimeOffset.UtcNow.AddDays(-30),
                 DateTimeOffset.UtcNow,
                 cts.Token));
@@ -410,9 +416,9 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         DateTimeOffset to = DateTimeOffset.UtcNow;
         DateTimeOffset from = to.AddDays(-365);
 
-        IReadOnlyList<Candle> candles = await _fixture.Client.GetHistoricalCandlesAsync(
-            _fixture.Config.ToConnectionInfo(),
-            AaplContract,
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -442,16 +448,15 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         DateTimeOffset to = DateTimeOffset.UtcNow;
         DateTimeOffset from = to.AddDays(-7); // One week — cheap to call twice.
 
-        IReadOnlyList<Candle> first = await _fixture.Client.GetHistoricalCandlesAsync(
-            _fixture.Config.ToConnectionInfo(),
-            AaplContract,
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+        IReadOnlyList<Candle> first = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
 
-        IReadOnlyList<Candle> second = await _fixture.Client.GetHistoricalCandlesAsync(
-            _fixture.Config.ToConnectionInfo(),
-            AaplContract,
+        IReadOnlyList<Candle> second = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -476,6 +481,243 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         }
     }
 
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_WithContractResolver_ReturnsContractWithConId()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        var capturingClient = new CapturingInteractiveBrokersClient(_fixture.Client);
+        var provider = new TwsHistoricalDataProvider(
+            capturingClient,
+            _fixture.Config.ToConnectionInfo(),
+            contractResolver: _fixture.Client);
+
+        DateTimeOffset to = DateTimeOffset.UtcNow;
+        DateTimeOffset from = to.AddDays(-7);
+
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
+            from,
+            to,
+            timeout.Token);
+
+        Assert.NotNull(capturingClient.CapturedContract);
+        Assert.True(
+            capturingClient.CapturedContract.ConId > 0,
+            $"Captured contract ConId should be positive but was {capturingClient.CapturedContract.ConId}.");
+
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(candles);
+            Assert.All(candles, AssertValidCandle);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-asset class canonical symbol tests (beyond AAPL)
+    // -----------------------------------------------------------------------
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_BRK_B_ClassShare_ReturnsValidCandles()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            BrkCanonicalInstrument,
+            IbFixedFrom,
+            IbFixedTo,
+            timeout.Token);
+
+        Assert.NotEmpty(candles);
+        Assert.All(candles, AssertValidCandle);
+
+        // January 2025 had ~21 trading days
+        Assert.True(candles.Count >= 15, $"Expected at least 15 trading days for BRK.B but got {candles.Count}.");
+
+        // Validate chronological order
+        for (int i = 1; i < candles.Count; i++)
+        {
+            Assert.True(
+                candles[i].Timestamp > candles[i - 1].Timestamp,
+                $"Candles are not in ascending order at index {i}.");
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_SPX_Index_ReturnsValidCandles()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            SpxCanonicalInstrument,
+            IbFixedFrom,
+            IbFixedTo,
+            timeout.Token);
+
+        Assert.NotEmpty(candles);
+        Assert.All(candles, AssertValidCandle);
+
+        // January 2025 had ~21 trading days
+        Assert.True(candles.Count >= 15, $"Expected at least 15 trading days for SPX but got {candles.Count}.");
+
+        for (int i = 1; i < candles.Count; i++)
+        {
+            Assert.True(
+                candles[i].Timestamp > candles[i - 1].Timestamp,
+                $"Candles are not in ascending order at index {i}.");
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_BRK_B_WithContractResolver_VerifiesContractDetails()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        var capturingClient = new CapturingInteractiveBrokersClient(_fixture.Client);
+        var provider = new TwsHistoricalDataProvider(
+            capturingClient,
+            _fixture.Config.ToConnectionInfo(),
+            contractResolver: _fixture.Client);
+
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            BrkCanonicalInstrument,
+            IbFixedFrom,
+            IbFixedTo,
+            timeout.Token);
+
+        Assert.NotNull(capturingClient.CapturedContract);
+        Assert.Equal("BRK B", capturingClient.CapturedContract.Symbol);
+        Assert.Equal("STK", capturingClient.CapturedContract.SecType);
+        Assert.Equal("USD", capturingClient.CapturedContract.Currency);
+        Assert.True(capturingClient.CapturedContract.ConId > 0, "ConId should be positive.");
+
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(candles);
+            Assert.All(candles, AssertValidCandle);
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task HistoricalCandles_SPX_WithContractResolver_VerifiesContractDetails()
+    {
+        if (!_fixture.Config.RequireHistoricalData)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+
+        var capturingClient = new CapturingInteractiveBrokersClient(_fixture.Client);
+        var provider = new TwsHistoricalDataProvider(
+            capturingClient,
+            _fixture.Config.ToConnectionInfo(),
+            contractResolver: _fixture.Client);
+
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            SpxCanonicalInstrument,
+            IbFixedFrom,
+            IbFixedTo,
+            timeout.Token);
+
+        Assert.NotNull(capturingClient.CapturedContract);
+        Assert.Equal("SPX", capturingClient.CapturedContract.Symbol);
+        Assert.Equal("IND", capturingClient.CapturedContract.SecType);
+        Assert.Equal("USD", capturingClient.CapturedContract.Currency);
+        Assert.True(capturingClient.CapturedContract.ConId > 0, "ConId should be positive.");
+
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(candles);
+            Assert.All(candles, AssertValidCandle);
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task SequentialClients_ConnectAndQueryReliably()
+    {
+        // Proves that the bounded-timeout fix works: two fresh clients must both connect
+        // and return valid data without hanging, confirming that eConnect completes
+        // within the timeout and the reader dispatches the serverVersion handshake.
+        // Uses widely separated clientIds to avoid TWS connection slot conflicts
+        // with the fixture's shared client (clientId 11).
+        IbConnectionInfo baseConnection = _fixture.Config.ToConnectionInfo();
+
+        using (var first = new InteractiveBrokersClient(_fixture.Config.ConnectTimeout))
+        using (var firstTimeout = new CancellationTokenSource(_fixture.Config.RequestTimeout))
+        {
+            var firstConnection = baseConnection with { ClientId = 10001 };
+            AccountSummary firstSummary = await first.GetAccountSummaryAsync(firstConnection, firstTimeout.Token);
+            Assert.False(string.IsNullOrWhiteSpace(firstSummary.AccountId), "First client did not report an account.");
+            Assert.True(firstSummary.NetLiquidation > 0m, $"First client net liquidation should be positive but was {firstSummary.NetLiquidation}.");
+        }
+
+        using (var second = new InteractiveBrokersClient(_fixture.Config.ConnectTimeout))
+        using (var secondTimeout = new CancellationTokenSource(_fixture.Config.RequestTimeout))
+        {
+            var secondConnection = baseConnection with { ClientId = 10002 };
+            AccountSummary secondSummary = await second.GetAccountSummaryAsync(secondConnection, secondTimeout.Token);
+            Assert.False(string.IsNullOrWhiteSpace(secondSummary.AccountId), "Second client did not report an account.");
+            Assert.True(secondSummary.NetLiquidation > 0m, $"Second client net liquidation should be positive but was {secondSummary.NetLiquidation}.");
+        }
+    }
+
+    [IbIntegrationFact]
+    public async Task ResolveContractAsync_StockCandidate_ResolvesConIdAndWorksForHistoricalCandles()
+    {
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+        IbConnectionInfo connectionInfo = _fixture.Config.ToConnectionInfo();
+        var candidate = new IBApi.Contract
+        {
+            Symbol = "AAPL",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        IBApi.Contract resolved = await _fixture.Client.ResolveContractAsync(connectionInfo, candidate, timeout.Token);
+
+        Assert.True(resolved.ConId > 0);
+        Assert.Equal("AAPL", resolved.Symbol);
+        Assert.Equal("STK", resolved.SecType);
+        Assert.Equal("USD", resolved.Currency);
+
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, connectionInfo, contractResolver: _fixture.Client);
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
+            IbFixedFrom,
+            IbFixedTo,
+            timeout.Token);
+
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(candles);
+        }
+
+        Assert.All(candles, AssertValidCandle);
+    }
+
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------
@@ -498,5 +740,51 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         Assert.True(candle.High >= candle.Open, $"High ({candle.High}) should be ≥ Open ({candle.Open}).");
         Assert.True(candle.High >= candle.Close, $"High ({candle.High}) should be ≥ Close ({candle.Close}).");
         Assert.True(candle.Volume >= 0, $"Volume must be non-negative, was {candle.Volume}.");
+    }
+
+    /// <summary>
+    /// Captures the <see cref="IBApi.Contract"/> passed to
+    /// <see cref="IInteractiveBrokersClient.GetHistoricalCandlesAsync"/>.
+    /// </summary>
+    private sealed class CapturingInteractiveBrokersClient : IInteractiveBrokersClient
+    {
+        private readonly IInteractiveBrokersClient _inner;
+
+        public CapturingInteractiveBrokersClient(IInteractiveBrokersClient inner)
+        {
+            _inner = inner;
+        }
+
+        public IBApi.Contract? CapturedContract { get; private set; }
+
+        public Task<AccountSummary> GetAccountSummaryAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
+            _inner.GetAccountSummaryAsync(connectionInfo, cancellationToken);
+
+        public Task<IReadOnlyList<PortfolioHolding>> GetHoldingsAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
+            _inner.GetHoldingsAsync(connectionInfo, cancellationToken);
+
+        public Task<IReadOnlyList<OpenOrder>> GetOpenOrdersAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
+            _inner.GetOpenOrdersAsync(connectionInfo, cancellationToken);
+
+        public Task<IReadOnlyList<Trade>> GetTradesAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
+            _inner.GetTradesAsync(connectionInfo, cancellationToken);
+
+        public Task<MarginInfo> GetMarginInfoAsync(IbConnectionInfo connectionInfo, CancellationToken cancellationToken = default) =>
+            _inner.GetMarginInfoAsync(connectionInfo, cancellationToken);
+
+        public Task<IReadOnlyList<ExecutionFill>> GetExecutionsAsync(IbConnectionInfo connectionInfo, IBApi.ExecutionFilter? executionFilter = null, CancellationToken cancellationToken = default) =>
+            _inner.GetExecutionsAsync(connectionInfo, executionFilter, cancellationToken);
+
+        public Task<IReadOnlyList<ExecutionFill>> GetExecutionLotsAsync(IbConnectionInfo connectionInfo, IBApi.ExecutionFilter? executionFilter = null, CancellationToken cancellationToken = default) =>
+            _inner.GetExecutionLotsAsync(connectionInfo, executionFilter, cancellationToken);
+
+        public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(IbConnectionInfo connectionInfo, IBApi.Contract contract, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken = default)
+        {
+            CapturedContract = contract;
+            return await _inner.GetHistoricalCandlesAsync(connectionInfo, contract, from, to, cancellationToken).ConfigureAwait(false);
+        }
+
+        public Task<IReadOnlyList<OptionQuote>> GetOptionPricesAsync(IbConnectionInfo connectionInfo, string symbol, OptionScope? scope, CancellationToken cancellationToken = default) =>
+            _inner.GetOptionPricesAsync(connectionInfo, symbol, scope, cancellationToken);
     }
 }

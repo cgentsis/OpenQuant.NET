@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using IBApi;
 using OpenQuant.Infrastructure;
 using OpenQuant.Models;
 using OpenQuant.Providers.YahooFinance;
 using OpenQuant.Providers.YahooFinance.Dto;
+using OpenQuant.Symbols;
 
 namespace OpenQuant.Tests.Providers.YahooFinance;
 
@@ -192,8 +194,8 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_ParsesValidResponse()
     {
-        using var client = CreateMockClient(ValidChartJson);
-        var provider = new YahooFinanceProvider(client);
+        var mock = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(mock.Client);
 
         var candles = await provider.GetHistoricalCandlesAsync(
             "AAPL",
@@ -203,18 +205,16 @@ public class YahooFinanceProviderTests
         Assert.Equal(2, candles.Count);
         Assert.Equal(104.0m, candles[0].Close);
         Assert.Equal(106.0m, candles[1].Close);
-        Assert.Equal(1000L, candles[0].Volume);
-        Assert.Equal(2000L, candles[1].Volume);
     }
 
     [Fact]
-    public async Task GetHistoricalCandlesAsync_ReturnsEmptyForNoData()
+    public async Task GetHistoricalCandlesAsync_EmptyResult_ReturnsEmptyList()
     {
-        using var client = CreateMockClient(EmptyResultJson);
-        var provider = new YahooFinanceProvider(client);
+        var mock = CreateMockClient(EmptyResultJson);
+        var provider = new YahooFinanceProvider(mock.Client);
 
         var candles = await provider.GetHistoricalCandlesAsync(
-            "INVALID",
+            "AAPL",
             DateTimeOffset.UnixEpoch,
             DateTimeOffset.UtcNow);
 
@@ -222,25 +222,126 @@ public class YahooFinanceProviderTests
     }
 
     [Fact]
-    public async Task GetHistoricalCandlesAsync_ThrowsOnErrorResponse()
+    public async Task GetHistoricalCandlesAsync_Error_ThrowsHttpRequestException()
     {
-        using var client = CreateMockClient(ErrorJson);
-        var provider = new YahooFinanceProvider(client);
+        var mock = CreateMockClient(ErrorJson);
+        var provider = new YahooFinanceProvider(mock.Client);
 
-        await Assert.ThrowsAsync<HttpRequestException>(() =>
-            provider.GetHistoricalCandlesAsync("BAD", DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => provider.GetHistoricalCandlesAsync(
+            "AAPL",
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow));
+
+        Assert.Contains("No data found", exception.Message);
     }
 
     [Fact]
-    public async Task GetLatestCandleAsync_ReturnsLastCandle()
+    public async Task GetHistoricalCandlesAsync_WithCanonicalSymbol_ReturnsParsedCandlesAndCapturesRequestUri()
     {
-        using var client = CreateMockClient(ValidChartJson);
+        (var client, var handler) = CreateMockClient(ValidChartJson);
         var provider = new YahooFinanceProvider(client);
 
-        var candle = await provider.GetLatestCandleAsync("AAPL");
+        var instrument = new CanonicalInstrument("BRK.B", AssetClass.Stock, "USD", "XNYS");
+        var candles = await provider.GetHistoricalCandlesAsync(
+            instrument,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
 
-        Assert.NotNull(candle);
-        Assert.Equal(106.0m, candle.Close);
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(104.0m, candles[0].Close);
+        Assert.Equal(106.0m, candles[1].Close);
+        Assert.Equal(1000L, candles[0].Volume);
+        Assert.Equal(2000L, candles[1].Volume);
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("BRK-B", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithCanonicalSymbol_UsesTranslatedTicker()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetCandlesAsync(
+            instrument,
+            DateTimeOffset.UtcNow,
+            10);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("AAPL", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_WithCanonicalSymbol_UsesTranslatedTicker()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument("MSFT", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetLatestCandleAsync(instrument);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("MSFT", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithCanonicalSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetHistoricalCandlesAsync((CanonicalInstrument)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithCanonicalSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetCandlesAsync((CanonicalInstrument)null!, DateTimeOffset.UtcNow, 10));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_WithCanonicalSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetLatestCandleAsync((CanonicalInstrument)null!));
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithCustomTranslator_UsesCustomTranslation()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+
+        var customTranslator = new FakeCustomSymbolTranslator();
+        var provider = new YahooFinanceProvider(client, translator: customTranslator);
+
+        var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetHistoricalCandlesAsync(
+            instrument,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("AAPL-FOR-TEST", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithCanonicalSymbol_CountLessThanOne_ThrowsArgumentOutOfRangeException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 0));
     }
 
     [Fact]
@@ -573,7 +674,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_NullSymbol_ThrowsArgumentException()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => provider.GetOptionPricesAsync(null!));
@@ -582,7 +683,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_EmptySymbol_ThrowsArgumentException()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentException>(() => provider.GetOptionPricesAsync(string.Empty));
@@ -591,7 +692,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_WhitespaceSymbol_ThrowsArgumentException()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentException>(() => provider.GetOptionPricesAsync("   "));
@@ -600,7 +701,7 @@ public class YahooFinanceProviderTests
     [Fact]
     public async Task GetOptionPricesAsync_CancellationToken_ThrowsWhenAlreadyCancelled()
     {
-        using var client = CreateMockClient(ValidOptionsJson);
+        using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
         using var cts = new CancellationTokenSource();
@@ -894,10 +995,263 @@ public class YahooFinanceProviderTests
         Assert.Single(scoped);
     }
 
-    private static HttpClient CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
+    // Legacy string overload tests
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithStringSymbol_ReturnsParsedCandlesAndCapturesRequestUri()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candles = await provider.GetHistoricalCandlesAsync(
+            "AAPL",
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(104.0m, candles[0].Close);
+        Assert.Equal(106.0m, candles[1].Close);
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("AAPL", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_WithStringSymbol_ClassShare_PassthroughSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await provider.GetHistoricalCandlesAsync(
+            "BRK.B",
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+
+        // The string overload passes the symbol directly without translation,
+        // so the dot is preserved in the request URI.
+        Assert.Contains("BRK.B", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_WithStringSymbol_UsesSymbolInRequestUri()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        await provider.GetCandlesAsync(
+            "MSFT",
+            DateTimeOffset.UtcNow,
+            10);
+
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("MSFT", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_WithStringSymbol_UsesSymbolInRequestUri()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var candle = await provider.GetLatestCandleAsync("TSLA");
+
+        Assert.NotNull(candle);
+        Assert.Equal(106.0m, candle.Close);
+        Assert.NotNull(handler.CapturedRequestUri);
+        Assert.Contains("TSLA", handler.CapturedRequestUri);
+        Assert.Contains("range=1d", handler.CapturedRequestUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringAndCanonicalOverloads_ProduceIdenticalUriForSameSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "AAPL";
+        await provider.GetHistoricalCandlesAsync(
+            symbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetHistoricalCandlesAsync(
+            instrument,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        Assert.Equal(stringUri, canonicalUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringAndCanonicalOverloads_DifferForClassShare()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "BRK.B";
+        await provider.GetHistoricalCandlesAsync(
+            symbol,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetHistoricalCandlesAsync(
+            instrument,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UtcNow);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        // String overload passes "BRK.B" directly; canonical overload translates to "BRK B".
+        Assert.Contains("BRK.B", stringUri);
+        Assert.Contains("BRK-B", canonicalUri);
+        Assert.NotEqual(stringUri, canonicalUri);
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetHistoricalCandlesAsync((string?)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringSymbol_EmptySymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetHistoricalCandlesAsync(string.Empty, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetHistoricalCandlesAsync_StringSymbol_WhitespaceSymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetHistoricalCandlesAsync("   ", DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetCandlesAsync((string?)null!, DateTimeOffset.UtcNow, 10));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringSymbol_EmptySymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetCandlesAsync(string.Empty, DateTimeOffset.UtcNow, 10));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringSymbol_CountLessThanOne_ThrowsArgumentOutOfRangeException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            provider.GetCandlesAsync("AAPL", DateTimeOffset.UtcNow, 0));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringSymbol_NullSymbol_ThrowsArgumentNullException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            provider.GetLatestCandleAsync((string?)null!));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringSymbol_EmptySymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetLatestCandleAsync(string.Empty));
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringSymbol_WhitespaceSymbol_ThrowsArgumentException()
+    {
+        using var client = new HttpClient();
+        var provider = new YahooFinanceProvider(client);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            provider.GetLatestCandleAsync("  \t  "));
+    }
+
+    [Fact]
+    public async Task GetCandlesAsync_StringAndCanonicalOverloads_ProduceIdenticalUriForSameSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "MSFT";
+        await provider.GetCandlesAsync(symbol, DateTimeOffset.UtcNow, 10);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 10);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        Assert.Equal(stringUri, canonicalUri);
+    }
+
+    [Fact]
+    public async Task GetLatestCandleAsync_StringAndCanonicalOverloads_ProduceIdenticalUriForSameSymbol()
+    {
+        (var client, var handler) = CreateMockClient(ValidChartJson);
+        var provider = new YahooFinanceProvider(client);
+
+        var symbol = "GOOGL";
+        await provider.GetLatestCandleAsync(symbol);
+        var stringUri = handler.CapturedRequestUri;
+
+        (client, handler) = CreateMockClient(ValidChartJson);
+        provider = new YahooFinanceProvider(client);
+
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetLatestCandleAsync(instrument);
+        var canonicalUri = handler.CapturedRequestUri;
+
+        Assert.Equal(stringUri, canonicalUri);
+    }
+
+    private static (HttpClient Client, FakeHttpMessageHandler Handler) CreateMockClient(string json, HttpStatusCode status = HttpStatusCode.OK)
     {
         var handler = new FakeHttpMessageHandler(json, status);
-        return new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        return (client, handler);
     }
 
     private static List<TimeSpan> CaptureDelays()
@@ -916,9 +1270,12 @@ public class YahooFinanceProviderTests
     /// </summary>
     private sealed class FakeHttpMessageHandler(string json, HttpStatusCode statusCode) : HttpMessageHandler
     {
+        public string? CapturedRequestUri { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            CapturedRequestUri = request.RequestUri?.ToString();
             var response = new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
@@ -1090,5 +1447,22 @@ public class YahooFinanceProviderTests
                 Content = new StringContent(_optionsJson, Encoding.UTF8, "application/json"),
             });
         }
+    }
+
+    /// <summary>
+    /// A fake <see cref="ISymbolTranslator"/> that returns a fixed translation for testing.
+    /// </summary>
+    private sealed class FakeCustomSymbolTranslator : ISymbolTranslator
+    {
+        public CanonicalInstrument FromIbContract(IBApi.Contract contract) =>
+            DefaultSymbolTranslator.Instance.FromIbContract(contract);
+
+        public CanonicalInstrument FromYahooSymbol(string symbol) =>
+            DefaultSymbolTranslator.Instance.FromYahooSymbol(symbol);
+
+        public IBApi.Contract ToIbContract(CanonicalInstrument instrument) =>
+            DefaultSymbolTranslator.Instance.ToIbContract(instrument);
+
+        public string ToYahooSymbol(CanonicalInstrument instrument) => "AAPL-FOR-TEST";
     }
 }
