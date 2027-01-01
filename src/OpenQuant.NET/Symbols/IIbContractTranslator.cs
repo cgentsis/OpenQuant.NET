@@ -14,6 +14,10 @@ public interface IIbContractTranslator
     /// <param name="instrument">The canonical instrument to convert.</param>
     /// <returns>An <see cref="Contract"/> configured for the given canonical instrument.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="instrument"/> is <c>null</c>.</exception>
+    /// <exception cref="SymbolTranslationException">
+    /// Thrown when the instrument cannot be mapped to an Interactive Brokers contract (for example,
+    /// an unsupported exchange MIC or an unmapped index/future root).
+    /// </exception>
     Contract ToIbContract(CanonicalInstrument instrument);
 
     /// <summary>

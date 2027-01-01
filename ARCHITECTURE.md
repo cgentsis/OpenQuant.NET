@@ -288,7 +288,9 @@ New (2026-12-22 plan):
   existing fakes/implementers keep compiling): `reqContractDetails` → `FindUniqueMatch` (exact symbol > requested exchange > `SMART` > other exact-symbol matches, deduped by `ConId`; multiple distinct `ConId`s in the selected tier throw `SymbolTranslationException`; no non-matching symbol substitution) → `reqMatchingSymbols` fallback. `EWrapperImpl` gains the
   matching request/callback pairs and abandon/cancel cleanup. `TwsHistoricalDataProvider`
   implements `ICanonicalMarketDataProvider` and optionally consumes the resolver
-  (4th ctor parameter `IIbContractResolver? contractResolver`).
+  (4th ctor parameter `IIbContractResolver? contractResolver`). Resolved contracts preserve
+  derivative terms (strike, right, expiry/contract month, multiplier) and `IncludeExpired`;
+  `ResolveContractAsync` validates `candidate` and its symbol/secType/currency up front.
 
 ## Cross-cutting concerns
 

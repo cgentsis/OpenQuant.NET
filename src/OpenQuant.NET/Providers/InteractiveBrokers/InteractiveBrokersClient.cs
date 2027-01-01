@@ -593,6 +593,11 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
         Contract candidate,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentException.ThrowIfNullOrWhiteSpace(candidate.Symbol);
+        ArgumentException.ThrowIfNullOrWhiteSpace(candidate.SecType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(candidate.Currency);
+
         ThrowIfDisposed();
         await EnsureConnectedAsync(connectionInfo, cancellationToken).ConfigureAwait(false);
 
@@ -613,17 +618,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
             Contract? uniqueMatch = FindUniqueMatch(details, candidate.Symbol, candidate.SecType, candidate.Currency, candidate);
             if (uniqueMatch is not null)
             {
-                return new Contract
-                {
-                    ConId = uniqueMatch.ConId,
-                    Symbol = uniqueMatch.Symbol,
-                    SecType = uniqueMatch.SecType,
-                    Currency = uniqueMatch.Currency,
-                    Exchange = uniqueMatch.Exchange,
-                    PrimaryExch = uniqueMatch.PrimaryExch,
-                    TradingClass = uniqueMatch.TradingClass,
-                    IncludeExpired = false,
-                };
+                return BuildResolvedContract(uniqueMatch, candidate);
             }
 
             // No unique match found via contract details; fall back to matching symbols.
@@ -735,8 +730,8 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     {
         var filtered = new List<Contract>();
         var seenConIds = new HashSet<int>();
-        var expectedSecTypeUpper = expectedSecType.ToUpperInvariant();
-        var expectedCurrencyUpper = expectedCurrency.ToUpperInvariant();
+        var expectedSecTypeUpper = (expectedSecType ?? string.Empty).ToUpperInvariant();
+        var expectedCurrencyUpper = (expectedCurrency ?? string.Empty).ToUpperInvariant();
         var requestedExchange = requestedContract?.Exchange;
 
         // Track whether the requested expiry is 8-char (day-level) so we can prefer exact day matches.
@@ -1268,6 +1263,32 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
         contracts.GroupBy(c => c.ConId).Select(g => g.First()).ToList();
 
     /// <summary>
+    /// Builds the resolved contract from the matched IB contract while preserving instrument terms
+    /// (strike, right, expiry/contract month, multiplier) and caller's IncludeExpired setting.
+    /// Missing fields on a matching-symbol description fall back to the candidate's values.
+    /// </summary>
+    /// <param name="match">The contract matched by IB contract details or matching symbols.</param>
+    /// <param name="candidate">The originally requested candidate contract.</param>
+    /// <returns>An authoritative contract with <c>ConId</c> and complete derivative terms.</returns>
+    private static Contract BuildResolvedContract(Contract match, Contract candidate) =>
+        new()
+        {
+            ConId = match.ConId,
+            Symbol = match.Symbol ?? candidate.Symbol,
+            SecType = match.SecType ?? candidate.SecType,
+            Currency = match.Currency ?? candidate.Currency,
+            Exchange = match.Exchange,
+            PrimaryExch = match.PrimaryExch,
+            TradingClass = match.TradingClass ?? candidate.TradingClass,
+            LocalSymbol = match.LocalSymbol,
+            Strike = match.Strike > 0 ? match.Strike : candidate.Strike,
+            Right = match.Right ?? candidate.Right,
+            LastTradeDateOrContractMonth = match.LastTradeDateOrContractMonth ?? candidate.LastTradeDateOrContractMonth,
+            Multiplier = match.Multiplier ?? candidate.Multiplier,
+            IncludeExpired = candidate.IncludeExpired,
+        };
+
+    /// <summary>
     /// Determines whether two symbol strings match, normalizing dots and spaces for class-share equivalence.
     /// </summary>
     /// <param name="contractSymbol">The symbol from the IB contract.</param>
@@ -1275,7 +1296,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     /// <returns><c>true</c> when the symbols match after normalization.</returns>
     private static bool SymbolsMatch(string? contractSymbol, string expectedSymbol)
     {
-        if (string.IsNullOrWhiteSpace(contractSymbol))
+        if (string.IsNullOrWhiteSpace(contractSymbol) || string.IsNullOrWhiteSpace(expectedSymbol))
         {
             return false;
         }
@@ -1636,17 +1657,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
 
             if (uniqueMatch is not null)
             {
-                return new Contract
-                {
-                    ConId = uniqueMatch.ConId,
-                    Symbol = uniqueMatch.Symbol,
-                    SecType = uniqueMatch.SecType,
-                    Currency = uniqueMatch.Currency,
-                    Exchange = uniqueMatch.Exchange,
-                    PrimaryExch = uniqueMatch.PrimaryExch,
-                    TradingClass = uniqueMatch.TradingClass,
-                    IncludeExpired = false,
-                };
+                return BuildResolvedContract(uniqueMatch, candidate);
             }
 
             throw new SymbolTranslationException(

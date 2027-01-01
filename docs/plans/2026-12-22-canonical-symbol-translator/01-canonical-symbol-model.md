@@ -15,7 +15,7 @@ Provide two immutable, validated record types in `OpenQuant.Symbols`: `Canonical
   - `exchangeMic` set and not exactly 4 ASCII letters/digits -> `ArgumentException`.
   - `CanonicalInstrument` with `AssetClass.Option` requires `Expiration`, `Strike > 0`, and `Right`; `Multiplier` optional positive numeric string if supplied.
   - `CanonicalInstrument` with `AssetClass.Future`: `Expiration` is optional at construction (required only when translating to an IB contract); `Strike`, `Right`, `Multiplier` must be `null`.
-  - `CanonicalInstrument` with `AssetClass.Forex` / `AssetClass.Crypto`: `Symbol.Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE); `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
+  - `CanonicalInstrument` with `AssetClass.Forex`: `Symbol.Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE currency codes); `AssetClass.Crypto`: `Symbol.Root` must match `^[A-Z0-9]{2,6}\.[A-Z]{3}$` (2-6 character alphanumeric base and 3-letter currency quote, e.g. `BTC.USD`, `DOGE.USD`); `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
   - Undefined enum values are rejected.
 - Record value equality works (two symbols/instruments with same normalized values are equal); pass-through properties excluded from equality.
 - `SymbolTranslationException` exposes `Symbol` (nullable) and supports `(message, symbol, innerException)`.

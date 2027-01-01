@@ -27,7 +27,9 @@ namespace OpenQuant.Symbols;
 /// </summary>
 public sealed record CanonicalInstrument
 {
-    private static readonly Regex ForexCryptoRootPattern = new("^[A-Z]{3}\\.[A-Z]{3}$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    private static readonly Regex ForexRootPattern = new("^[A-Z]{3}\\.[A-Z]{3}$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+
+    private static readonly Regex CryptoRootPattern = new("^[A-Z0-9]{2,6}\\.[A-Z]{3}$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CanonicalInstrument"/> class from a root ticker,
@@ -162,10 +164,10 @@ public sealed record CanonicalInstrument
                 break;
 
             case AssetClass.Forex:
-                // Forex: root must match BASE.QUOTE pattern; currency defaults to quote if null.
-                if (!ForexCryptoRootPattern.IsMatch(root))
+                // Forex: root must match BASE.QUOTE currency codes; currency defaults to quote if null.
+                if (!ForexRootPattern.IsMatch(root))
                 {
-                    ThrowRootPatternMismatch("Forex", root);
+                    ThrowRootPatternMismatch("Forex", root, "in the format BASE.QUOTE with 3-letter currency codes (e.g., \"EUR.USD\")");
                 }
 
                 var forexQuote = root.Split('.')[1];
@@ -202,10 +204,10 @@ public sealed record CanonicalInstrument
                 break;
 
             case AssetClass.Crypto:
-                // Crypto: root must match BASE.QUOTE pattern; currency defaults to quote if null.
-                if (!ForexCryptoRootPattern.IsMatch(root))
+                // Crypto: root must be BASE.QUOTE with alphanumeric base and 3-letter currency quote; currency defaults to quote if null.
+                if (!CryptoRootPattern.IsMatch(root))
                 {
-                    ThrowRootPatternMismatch("Crypto", root);
+                    ThrowRootPatternMismatch("Crypto", root, "in the format BASE.QUOTE with a 2-6 character alphanumeric base and 3-letter currency quote (e.g., \"BTC.USD\", \"DOGE.USD\")");
                 }
 
                 var cryptoQuote = root.Split('.')[1];
@@ -311,11 +313,11 @@ public sealed record CanonicalInstrument
     /// </summary>
     public string? ExchangeMic => Symbol.ExchangeMic;
 
-    private static void ThrowRootPatternMismatch(string assetClass, string root)
+    private static void ThrowRootPatternMismatch(string assetClass, string root, string expectedDescription)
     {
         throw new ArgumentException(
-            $"{assetClass} root must match the pattern BASE.QUOTE (e.g., \"EUR.USD\"), got '{root}'.",
-            "root");
+            $"{assetClass} root must be {expectedDescription}, got '{root}'.",
+            nameof(root));
     }
 
     private static void ThrowCurrencyMismatch(string assetClass, string expectedQuote, string currency)

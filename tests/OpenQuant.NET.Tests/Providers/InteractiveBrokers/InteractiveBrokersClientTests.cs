@@ -1236,6 +1236,175 @@ public class InteractiveBrokersClientTests
         Assert.Equal("UNKNOWN", ex.Symbol);
     }
 
+    [Fact]
+    public async Task ResolveContractAsync_OptionContractDetailsMatch_PreservesStrikeRightExpiryAndMultiplier()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var candidate = new Contract
+        {
+            Symbol = "SPY",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            Strike = 500,
+            Right = "C",
+            LastTradeDateOrContractMonth = "20270618",
+            Multiplier = "100",
+        };
+        var task = client.ResolveContractAsync(DummyConnection, candidate, CancellationToken.None);
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        var detailsArray = new[]
+        {
+            new ContractDetails
+            {
+                Contract = new Contract
+                {
+                    ConId = 5001,
+                    Symbol = "SPY",
+                    SecType = "OPT",
+                    Currency = "USD",
+                    Exchange = "SMART",
+                    Strike = 500,
+                    Right = "C",
+                    LastTradeDateOrContractMonth = "20270618",
+                    Multiplier = "100",
+                    TradingClass = "SPY",
+                },
+            },
+        };
+        client.Wrapper.contractDetails(cd.reqId, detailsArray[0]);
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        Contract resolved = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(5001, resolved.ConId);
+        Assert.Equal(500d, resolved.Strike);
+        Assert.Equal("C", resolved.Right);
+        Assert.Equal("20270618", resolved.LastTradeDateOrContractMonth);
+        Assert.Equal("100", resolved.Multiplier);
+        Assert.Equal("SPY", resolved.TradingClass);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_OptionMatchingSymbolsFallback_PreservesStrikeRightExpiryAndMultiplier()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var candidate = new Contract
+        {
+            Symbol = "SPY",
+            SecType = "OPT",
+            Currency = "USD",
+            Exchange = "SMART",
+            Strike = 500,
+            Right = "P",
+            LastTradeDateOrContractMonth = "20270618",
+            Multiplier = "100",
+        };
+        var task = client.ResolveContractAsync(DummyConnection, candidate, CancellationToken.None);
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        await client.WaitForMatchingSymbolsSent(1, TestTimeout);
+        Assert.True(client.RecordedMatchingSymbolsRequests.TryDequeue(out var sym));
+
+        var descriptions = new[]
+        {
+            new ContractDescription
+            {
+                Contract = new Contract
+                {
+                    ConId = 5002,
+                    Symbol = "SPY",
+                    SecType = "OPT",
+                    Currency = "USD",
+                    Exchange = "SMART",
+                },
+            },
+        };
+        client.Wrapper.symbolSamples(sym.reqId, descriptions);
+
+        Contract resolved = await task.WaitAsync(TestTimeout);
+
+        // When the matching-symbols description omits derivative terms, fall back to the candidate's terms.
+        Assert.Equal(5002, resolved.ConId);
+        Assert.Equal(500d, resolved.Strike);
+        Assert.Equal("P", resolved.Right);
+        Assert.Equal("20270618", resolved.LastTradeDateOrContractMonth);
+        Assert.Equal("100", resolved.Multiplier);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_FutureContractDetailsMatch_PreservesContractMonth()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        var candidate = new Contract
+        {
+            Symbol = "ES",
+            SecType = "FUT",
+            Currency = "USD",
+            Exchange = "CME",
+            LastTradeDateOrContractMonth = "20270618",
+        };
+        var task = client.ResolveContractAsync(DummyConnection, candidate, CancellationToken.None);
+
+        Assert.True(client.RecordedContractDetailsRequests.TryDequeue(out var cd));
+        var futureDetail = new ContractDetails
+        {
+            Contract = new Contract
+            {
+                ConId = 6001,
+                Symbol = "ES",
+                SecType = "FUT",
+                Currency = "USD",
+                Exchange = "CME",
+                LastTradeDateOrContractMonth = "20270618",
+            },
+        };
+        client.Wrapper.contractDetails(cd.reqId, futureDetail);
+        client.Wrapper.contractDetailsEnd(cd.reqId);
+
+        Contract resolved = await task.WaitAsync(TestTimeout);
+
+        Assert.Equal(6001, resolved.ConId);
+        Assert.Equal("ES", resolved.Symbol);
+        Assert.Equal("20270618", resolved.LastTradeDateOrContractMonth);
+        Assert.Equal("CME", resolved.Exchange);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_NullCandidate_ThrowsArgumentNullExceptionWithoutSending()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ResolveContractAsync(DummyConnection, null!, CancellationToken.None));
+
+        Assert.True(client.RecordedContractDetailsRequests.IsEmpty);
+    }
+
+    [Fact]
+    public async Task ResolveContractAsync_InvalidCandidateFields_ThrowArgumentExceptionWithoutSending()
+    {
+        using var client = new SeamedInteractiveBrokersClient();
+        var nullSecType = new Contract { Symbol = "AAPL", SecType = null!, Currency = "USD" };
+        var blankCurrency = new Contract { Symbol = "AAPL", SecType = "STK", Currency = " " };
+        var nullSymbol = new Contract { Symbol = null!, SecType = "STK", Currency = "USD" };
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ResolveContractAsync(DummyConnection, nullSecType, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => client.ResolveContractAsync(DummyConnection, blankCurrency, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ResolveContractAsync(DummyConnection, nullSymbol, CancellationToken.None));
+
+        Assert.True(client.RecordedContractDetailsRequests.IsEmpty);
+    }
+
     private static ContractDetails CreateDetails(int conId, double strike, string? right, string expiry)
     {
         return new ContractDetails

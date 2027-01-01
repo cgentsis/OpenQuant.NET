@@ -466,7 +466,41 @@ public class CanonicalInstrumentTests
     [Fact]
     public void Constructor_Crypto_RootInvalidQuoteLength_Throws()
     {
+        Assert.Throws<ArgumentException>(() => new CanonicalInstrument("BTC.USDD", AssetClass.Crypto));
+    }
+
+    [Theory]
+    [InlineData("DOGE.USD")]
+    [InlineData("AVAX.USD")]
+    [InlineData("MATIC.USD")]
+    [InlineData("LINK.USD")]
+    [InlineData("SHIB.USD")]
+    public void Constructor_Crypto_MultiCharacterBase_IsAccepted(string root)
+    {
+        var instrument = new CanonicalInstrument(root, AssetClass.Crypto);
+
+        Assert.Equal(AssetClass.Crypto, instrument.AssetClass);
+        Assert.Equal(root, instrument.Root);
+        Assert.Equal("USD", instrument.Currency);
+        Assert.Equal("USD", instrument.Symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Crypto_RootBaseTooLong_Throws()
+    {
         Assert.Throws<ArgumentException>(() => new CanonicalInstrument("ETHEREUM.USD", AssetClass.Crypto));
+    }
+
+    [Fact]
+    public void Constructor_Crypto_RootBaseTooShort_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalInstrument("B.USD", AssetClass.Crypto));
+    }
+
+    [Fact]
+    public void Constructor_Forex_ThreeLetterBaseRequired_ThrowsOnFourLetterBase()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalInstrument("DOGE.USD", AssetClass.Forex));
     }
 
     // Forex/Crypto currency normalization with case/whitespace

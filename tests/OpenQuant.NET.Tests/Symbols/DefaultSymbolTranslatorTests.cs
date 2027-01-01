@@ -108,9 +108,13 @@ public class DefaultSymbolTranslatorTests
     }
 
     [Fact]
-    public void FromYahooSymbol_Stock_ClassShareTrailingLowercase_Throws()
+    public void FromYahooSymbol_Stock_ClassShareTrailingLowercase_ParsesToCanonicalRoot()
     {
-        Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol("BRK-b"));
+        var result = _translator.FromYahooSymbol("BRK-b");
+
+        Assert.Equal(AssetClass.Stock, result.AssetClass);
+        Assert.Equal("BRK.B", result.Root);
+        Assert.Equal("USD", result.Currency);
     }
 
     [Fact]
@@ -1961,5 +1965,102 @@ public class DefaultSymbolTranslatorTests
         Assert.Equal(200m, restored.Strike);
         Assert.Equal(OptionRight.Call, restored.Right);
         Assert.Equal(expectedExpiration, restored.Expiration);
+    }
+
+    [Theory]
+    [InlineData("DOGE-USD", "DOGE.USD")]
+    [InlineData("AVAX-USD", "AVAX.USD")]
+    [InlineData("MATIC-USD", "MATIC.USD")]
+    [InlineData("LINK-USD", "LINK.USD")]
+    public void FromYahooSymbol_MultiCharacterCryptoBases_ParseAndRoundTrip(string yahooTicker, string expectedRoot)
+    {
+        var instrument = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(AssetClass.Crypto, instrument.AssetClass);
+        Assert.Equal(expectedRoot, instrument.Root);
+        Assert.Equal("USD", instrument.Currency);
+        Assert.Equal(yahooTicker, _translator.ToYahooSymbol(instrument));
+    }
+
+    [Theory]
+    [InlineData("brk-b", AssetClass.Stock, "BRK.B")]
+    [InlineData("BF-b", AssetClass.Stock, "BF.B")]
+    [InlineData("btc-usd", AssetClass.Crypto, "BTC.USD")]
+    [InlineData("BTC-usd", AssetClass.Crypto, "BTC.USD")]
+    [InlineData("doge-usd", AssetClass.Crypto, "DOGE.USD")]
+    public void FromYahooSymbol_LowercaseCryptoAndClassShares_ParseCaseInsensitively(
+        string yahooTicker,
+        AssetClass expectedAssetClass,
+        string expectedRoot)
+    {
+        var instrument = _translator.FromYahooSymbol(yahooTicker);
+
+        Assert.Equal(expectedAssetClass, instrument.AssetClass);
+        Assert.Equal(expectedRoot, instrument.Root);
+        Assert.Equal("USD", instrument.Currency);
+    }
+
+    [Fact]
+    public void FromIbContract_CryptoMultiCharacterBareBase_Parses()
+    {
+        var contract = new Contract
+        {
+            Symbol = "DOGE",
+            SecType = "CRYPTO",
+            Currency = "USD",
+            Exchange = "PAXOS",
+        };
+
+        var instrument = _translator.FromIbContract(contract);
+
+        Assert.Equal(AssetClass.Crypto, instrument.AssetClass);
+        Assert.Equal("DOGE.USD", instrument.Root);
+        Assert.Equal("USD", instrument.Currency);
+    }
+
+    [Fact]
+    public void FromIbContract_FutureMonthOnlyContractMonth_NormalizesToFirstOfMonth()
+    {
+        var contract = new Contract
+        {
+            Symbol = "ES",
+            SecType = "FUT",
+            Currency = "USD",
+            Exchange = "CME",
+            LastTradeDateOrContractMonth = "202706",
+        };
+
+        var instrument = _translator.FromIbContract(contract);
+
+        Assert.Equal(AssetClass.Future, instrument.AssetClass);
+        Assert.Equal("ES", instrument.Root);
+        Assert.Equal(new DateOnly(2027, 6, 1), instrument.Expiration);
+    }
+
+    [Fact]
+    public void ToIbContract_InternationalStock_DoesNotReplaceDotsWithSpaces()
+    {
+        var instrument = new CanonicalInstrument("ABC.D", AssetClass.Stock, "EUR", "XETR");
+
+        var contract = _translator.ToIbContract(instrument);
+
+        Assert.Equal("ABC.D", contract.Symbol);
+        Assert.Equal("STK", contract.SecType);
+        Assert.Equal("EUR", contract.Currency);
+        Assert.Equal("IBIS", contract.Exchange);
+    }
+
+    [Theory]
+    [InlineData("DOGE-U")]
+    [InlineData("DOGE-12")]
+    [InlineData(".DE")]
+    [InlineData("BRK-")]
+    [InlineData("ES=F=X")]
+    [InlineData("ABCDEFGHI-USD")]
+    public void FromYahooSymbol_MalformedInputs_ThrowSymbolTranslationExceptionNotArgumentException(string input)
+    {
+        var ex = Assert.Throws<SymbolTranslationException>(() => _translator.FromYahooSymbol(input));
+
+        Assert.Equal(input, ex.Symbol);
     }
 }

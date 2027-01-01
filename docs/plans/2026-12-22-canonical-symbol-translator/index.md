@@ -116,7 +116,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 `CanonicalInstrument` validation (thrown from its constructor):
 - `AssetClass.Option`: requires `Expiration`, `Strike > 0`, `Right`; `Multiplier` optional positive numeric string (defaults to `"100"` when translating to IB).
 - `AssetClass.Future`: `Expiration` optional at construction (required only when translating to an IB contract); `Strike`, `Right`, `Multiplier` must be `null`.
-- `AssetClass.Forex` / `AssetClass.Crypto`: `Symbol.Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE); `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
+- `AssetClass.Forex`: `Symbol.Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE currency codes). `AssetClass.Crypto`: `Symbol.Root` must match `^[A-Z0-9]{2,6}\.[A-Z]{3}$` (2-6 character alphanumeric base and 3-letter currency quote, e.g. `BTC.USD`, `DOGE.USD`); for both, `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
 - Other asset classes: `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
 
 > **Note:** `AssetClass` is defined in `OpenQuant.Symbols.AssetClass`; `OptionRight` reuses `OpenQuant.Models.OptionRight` (not `OpenQuant.Symbols`).
@@ -160,7 +160,7 @@ Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaul
 4. **FX** (`AssetClass.Forex`, root must match `^[A-Z]{3}\.[A-Z]{3}$`, currency = quote):
    - Yahoo: `<BASE><QUOTE>=X`; IB: `Symbol = "<BASE>.<QUOTE>"`, `SecType = "CASH"`, `Exchange = "IDEALPRO"`, `Currency = QUOTE`.
    - Reverse Yahoo and IB CASH contracts; Currency defaults to QUOTE when omitted and must equal QUOTE when supplied.
-5. **Crypto** (`AssetClass.Crypto`, root must match `^[A-Z]{3}\.[A-Z]{3}$`, currency = quote):
+5. **Crypto** (`AssetClass.Crypto`, root must match `^[A-Z0-9]{2,6}\.[A-Z]{3}$`, currency = quote):
    - Yahoo: `<BASE>-<QUOTE>`; IB: `Symbol = BASE`, `SecType = "CRYPTO"`, `Exchange = "PAXOS"`, `Currency = QUOTE`.
    - Reverse Yahoo and IB CRYPTO contracts; Currency defaults to QUOTE when omitted and must equal QUOTE when supplied.
 6. **Options** (`CanonicalInstrument.AssetClass == Option`):

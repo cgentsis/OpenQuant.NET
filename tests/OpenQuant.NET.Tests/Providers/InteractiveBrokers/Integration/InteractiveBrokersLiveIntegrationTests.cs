@@ -683,6 +683,41 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         }
     }
 
+    [IbIntegrationFact]
+    public async Task ResolveContractAsync_StockCandidate_ResolvesConIdAndWorksForHistoricalCandles()
+    {
+        using var timeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
+        IbConnectionInfo connectionInfo = _fixture.Config.ToConnectionInfo();
+        var candidate = new IBApi.Contract
+        {
+            Symbol = "AAPL",
+            SecType = "STK",
+            Currency = "USD",
+            Exchange = "SMART",
+        };
+
+        IBApi.Contract resolved = await _fixture.Client.ResolveContractAsync(connectionInfo, candidate, timeout.Token);
+
+        Assert.True(resolved.ConId > 0);
+        Assert.Equal("AAPL", resolved.Symbol);
+        Assert.Equal("STK", resolved.SecType);
+        Assert.Equal("USD", resolved.Currency);
+
+        var provider = new TwsHistoricalDataProvider(_fixture.Client, connectionInfo, contractResolver: _fixture.Client);
+        IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
+            AaplCanonicalInstrument,
+            IbFixedFrom,
+            IbFixedTo,
+            timeout.Token);
+
+        if (_fixture.Config.RequireHistoricalData)
+        {
+            Assert.NotEmpty(candles);
+        }
+
+        Assert.All(candles, AssertValidCandle);
+    }
+
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------

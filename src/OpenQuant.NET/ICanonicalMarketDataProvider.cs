@@ -14,7 +14,7 @@ public interface ICanonicalMarketDataProvider : IMarketDataProvider
     /// <summary>
     /// Retrieves historical candles for the given <paramref name="instrument"/> within the specified date range.
     /// </summary>
-    /// <param name="instrument">The canonical instrument representing the instrument.</param>
+    /// <param name="instrument">The canonical instrument to retrieve candles for.</param>
     /// <param name="from">Start of the date range (inclusive).</param>
     /// <param name="to">End of the date range (inclusive).</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
@@ -31,7 +31,7 @@ public interface ICanonicalMarketDataProvider : IMarketDataProvider
     /// Retrieves the most recent <paramref name="count"/> trading-day candles up to and including
     /// the specified <paramref name="asOf"/> date for the given <paramref name="instrument"/>.
     /// </summary>
-    /// <param name="instrument">The canonical instrument representing the instrument.</param>
+    /// <param name="instrument">The canonical instrument to retrieve candles for.</param>
     /// <param name="asOf">The reference date (inclusive upper bound).</param>
     /// <param name="count">The number of trading-day candles to retrieve.</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
@@ -48,7 +48,7 @@ public interface ICanonicalMarketDataProvider : IMarketDataProvider
     /// <summary>
     /// Retrieves the latest candle for the given <paramref name="instrument"/>.
     /// </summary>
-    /// <param name="instrument">The canonical instrument representing the instrument.</param>
+    /// <param name="instrument">The canonical instrument to retrieve candles for.</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
     /// <returns>The latest <see cref="Candle"/>, or <c>null</c> if no data is available.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="instrument"/> is <c>null</c>.</exception>
