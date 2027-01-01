@@ -1,5 +1,3 @@
-using OpenQuant.Symbols;
-
 namespace OpenQuant.Symbols;
 
 /// <summary>

@@ -1,5 +1,4 @@
 using IBApi;
-using OpenQuant.Symbols;
 
 namespace OpenQuant.Symbols;
 

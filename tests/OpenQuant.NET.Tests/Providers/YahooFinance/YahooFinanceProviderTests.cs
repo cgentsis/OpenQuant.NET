@@ -222,7 +222,7 @@ public class YahooFinanceProviderTests
     }
 
     [Fact]
-    public async Task GetHistoricalCandlesAsync_Error_ReturnsEmptyList()
+    public async Task GetHistoricalCandlesAsync_Error_ThrowsHttpRequestException()
     {
         var mock = CreateMockClient(ErrorJson);
         var provider = new YahooFinanceProvider(mock.Client);
@@ -1053,8 +1053,10 @@ public class YahooFinanceProviderTests
         (var client, var handler) = CreateMockClient(ValidChartJson);
         var provider = new YahooFinanceProvider(client);
 
-        await provider.GetLatestCandleAsync("TSLA");
+        var candle = await provider.GetLatestCandleAsync("TSLA");
 
+        Assert.NotNull(candle);
+        Assert.Equal(106.0m, candle.Close);
         Assert.NotNull(handler.CapturedRequestUri);
         Assert.Contains("TSLA", handler.CapturedRequestUri);
         Assert.Contains("range=1d", handler.CapturedRequestUri);

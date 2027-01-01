@@ -11,8 +11,8 @@ using OpenQuant.Symbols;
 namespace OpenQuant.Providers.InteractiveBrokers;
 
 /// <summary>
-/// An <see cref="IMarketDataProvider"/> that retrieves OHLCV candle data from Interactive Brokers.
-/// It forwards calls to an injected <see cref="IInteractiveBrokersClient"/>.
+/// An <see cref="ICanonicalMarketDataProvider"/> that retrieves OHLCV candle data from Interactive Brokers.
+/// It forwards calls to an <see cref="IInteractiveBrokersClient"/>.
 /// </summary>
 public sealed class TwsHistoricalDataProvider : ICanonicalMarketDataProvider
 {
@@ -40,9 +40,6 @@ public sealed class TwsHistoricalDataProvider : ICanonicalMarketDataProvider
         _contractResolver = contractResolver;
     }
 
-    /// <summary>
-    /// Gets the display name of this provider.
-    /// </summary>
     /// <inheritdoc/>
     public string Name => "Interactive Brokers";
 

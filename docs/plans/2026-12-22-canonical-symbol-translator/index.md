@@ -29,8 +29,10 @@ Introduce a provider-neutral `CanonicalSymbol` and deterministic translation to 
 Files under `src/OpenQuant.NET/Symbols/` in namespace `OpenQuant.Symbols`:
 
 ```csharp
+using OpenQuant.Models;  // required for OptionRight
+
 public enum AssetClass { Stock, Index, Option, Future, Forex, Crypto }
-public enum OptionRight { Call, Put }
+// OptionRight is defined in OpenQuant.Models, not OpenQuant.Symbols
 
 public sealed record CanonicalSymbol
 {
@@ -83,12 +85,13 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
 `CanonicalSymbol` validation (thrown from its constructor):
 - `root`: non-null/non-whitespace, trimmed, uppercased with `InvariantCulture`; must not contain whitespace; `.` allowed for share classes.
-- `currency`: if set, exactly 3 uppercase ASCII letters (normalized); `exchangeMic`: if set, 4 uppercase ASCII letters/digits (normalized).
-- `AssetClass.Option`: requires `Expiration`, `Strike > 0`, `Right`; `Multiplier` optional (defaults to `"100"` when translating to IB).
-- `AssetClass.Future`: `Expiration` is optional (required only when translating to an IB contract).
+- `currency`: if set, exactly 3 ASCII letters (normalized); `exchangeMic`: if set, 4 uppercase ASCII letters/digits (normalized).
+- `AssetClass.Option`: requires `Expiration`, `Strike > 0`, `Right`; `Multiplier` optional positive numeric string (defaults to `"100"` when translating to IB).
+- `AssetClass.Future`: `Expiration` optional at construction (required only when translating to an IB contract); `Multiplier` must be `null`.
+- `AssetClass.Forex` / `AssetClass.Crypto`: `Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE); `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
 - Other asset classes: `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
 
-> **Note:** `AssetClass` and `OptionRight` are defined in `OpenQuant.Models` (not `OpenQuant.Symbols`). The `CanonicalSymbol` record and translator interfaces live in `OpenQuant.Symbols`.
+> **Note:** `AssetClass` is defined in `OpenQuant.Symbols.AssetClass`; `OptionRight` reuses `OpenQuant.Models.OptionRight` (not `OpenQuant.Symbols`).
 
 New interface in `src/OpenQuant.NET/ICanonicalMarketDataProvider.cs` (namespace `OpenQuant`):
 
@@ -102,8 +105,8 @@ public interface ICanonicalMarketDataProvider : IMarketDataProvider
 ```
 
 Constructor additions (all optional parameters appended last, preserving source compatibility):
-- `YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, ISymbolTranslator? translator = null)`
-- `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null)`
+- `YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, RetryOptions? retryOptions = null, ISymbolTranslator? translator = null)` (`RetryOptions` is `public sealed record` in `OpenQuant.Infrastructure`)
+- `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null, IIbContractResolver? contractResolver = null)`
 
 ## Mapping rules (canonical <-> provider)
 
@@ -112,7 +115,7 @@ Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaul
 1. **US stocks** (`AssetClass.Stock`, MIC in `{XNYS, XNAS, ARCX}` or `null`):
    - Yahoo: replace `.` with `-` (`BRK.B` -> `BRK-B`).
    - IB: `Symbol = root.Replace('.', ' ')`, `SecType = "STK"`, `Currency = "USD"`, `Exchange = "SMART"`.
-   - Reverse Yahoo `<ROOT>-<CLASS>` -> `ROOT.CLASS` Stock/USD; reverse IB `STK`/`SMART`/`USD` -> canonical root with `.` in place of class-share spaces.
+   - Reverse Yahoo `<ROOT>-<CLASS>` -> `ROOT.CLASS` Stock/USD; reverse IB `STK`/`SMART`/`USD` -> canonical root with `ExchangeMic = null` (home listing); explicit `NYSE`/`NASDAQ`/`AMEX` exchange maps back to `XNYS`/`XNAS`/`ARCX`.
 2. **Curated international equity MIC table** (MIC -> Yahoo suffix, IB exchange, currency):
    - `XTKS` -> `.T`, `TYO`, `JPY`; `XETR` -> `.DE`, `IBIS`, `EUR`; `XLON` -> `.L`, `LSE`, `GBP`;
    - `XTOR` -> `.TO`, `TSX`, `CAD`; `XASX` -> `.AX`, `ASX`, `AUD`; `XHKG` -> `.HK`, `HKEX`, `HKD`;
@@ -126,12 +129,12 @@ Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaul
    - `RUT` -> `^RUT`, `RUT`/`IND`/`CBOE`/`USD`
    - `VIX` -> `^VIX`, `VIX`/`IND`/`CBOE`/`USD`
    - Reverse Yahoo `^...` and IB `IND` contracts use the same table; unmapped throws.
-4. **FX** (`AssetClass.Forex`, root `<BASE>.<QUOTE>`, currency = quote):
+4. **FX** (`AssetClass.Forex`, root must match `^[A-Z]{3}\.[A-Z]{3}$`, currency = quote):
    - Yahoo: `<BASE><QUOTE>=X`; IB: `Symbol = "<BASE>.<QUOTE>"`, `SecType = "CASH"`, `Exchange = "IDEALPRO"`, `Currency = QUOTE`.
-   - Reverse Yahoo `...=X` and IB `CASH` contracts.
-5. **Crypto** (`AssetClass.Crypto`, root `<BASE>.<QUOTE>`):
+   - Reverse Yahoo and IB CASH contracts; Currency defaults to QUOTE when omitted and must equal QUOTE when supplied.
+5. **Crypto** (`AssetClass.Crypto`, root must match `^[A-Z]{3}\.[A-Z]{3}$`, currency = quote):
    - Yahoo: `<BASE>-<QUOTE>`; IB: `Symbol = BASE`, `SecType = "CRYPTO"`, `Exchange = "PAXOS"`, `Currency = QUOTE`.
-   - Reverse Yahoo `<BASE>-<QUOTE>` and IB `CRYPTO` contracts.
+   - Reverse Yahoo and IB CRYPTO contracts; Currency defaults to QUOTE when omitted and must equal QUOTE when supplied.
 6. **Options** (`AssetClass.Option`):
    - IB: `Symbol = root`, `SecType = "OPT"`, `Currency = canonical.Currency ?? "USD"`, `Exchange = "SMART"`, `LastTradeDateOrContractMonth = Expiration.ToString("yyyyMMdd", InvariantCulture)`, `Strike`, `Right = Right == Call ? "C" : "P"`, `Multiplier = canonical.Multiplier ?? "100"`.
    - Yahoo: always throws `SymbolTranslationException` (Yahoo chart API has no option-chain history).
@@ -141,7 +144,7 @@ Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaul
    - Yahoo: curated `ES -> ES=F`, `NQ -> NQ=F`, `YM -> YM=F`, `CL -> CL=F`, `GC -> GC=F`; unmapped root throws.
    - Reverse IB `FUT` for mapped exchanges; reverse Yahoo `...=F` for mapped roots.
 
-Any unmapped, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol` and a descriptive message. No silent guessing.
+Any unmapped, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol` and a descriptive message. Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException`.
 
 ## Milestones
 

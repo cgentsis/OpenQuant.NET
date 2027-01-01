@@ -529,6 +529,7 @@ var recent = await provider.GetCandlesAsync(btcUsd, DateTimeOffset.UtcNow, count
 
 ```csharp
 using OpenQuant;
+using OpenQuant.Models;
 using OpenQuant.Symbols;
 using OpenQuant.Providers.InteractiveBrokers;
 
@@ -558,12 +559,14 @@ var option = new CanonicalSymbol(
     root: "AAPL",
     assetClass: AssetClass.Option,
     currency: "USD",
-    expiration: new DateOnly(2026, 6, 20),
+    expiration: new DateOnly(2027, 6, 18),
     strike: 200m,
     right: OptionRight.Call);
+// Query within the option's listed lifetime; expired contracts require IncludeExpired=true
+// (not set by default) so the window should fall between from and the expiry date.
 var optionCandles = await provider.GetHistoricalCandlesAsync(option,
-    from: new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero),
-    to: DateTimeOffset.UtcNow);
+    from: new DateTimeOffset(2027, 5, 3, 0, 0, 0, TimeSpan.Zero),
+    to: new DateTimeOffset(2027, 6, 17, 0, 0, 0, TimeSpan.Zero));
 ```
 
 ### Mapping rules summary
@@ -586,6 +589,7 @@ Full mapping tables and design rationale are in [ARCHITECTURE.md](ARCHITECTURE.m
 - **Yahoo Finance option history is unsupported.** Calling `GetHistoricalCandlesAsync` with an `Option` `CanonicalSymbol` on `YahooFinanceProvider` throws `SymbolTranslationException`. Yahoo's chart API does not provide option-chain data.
 - **Custom mappings.** Inject an `ISymbolTranslator` into either provider constructor to override the default translation rules for your needs.
 - **IB crypto availability.** Historical crypto candles on IB depend on your account's data feed and permissions; translation is valid but live results may be empty.
+- **MIC round-trip limitation.** The translator does not preserve `ExchangeMic` on round-trips for Yahoo Finance tickers for non-international-equity symbols (Yahoo does not encode MIC codes in tickers). `FromYahooSymbol` returns `ExchangeMic = null` for US stocks, class shares, indices, futures, FX, and crypto, but returns the curated MIC (e.g. `XETR` for `.DE` suffix) for international equities. For IB, `FromIbContract` with `SMART`/`USD` returns `ExchangeMic = null` (home/default listing), so an explicit US MIC (`XNAS`/`ARCX`/`XNYS`) set on a canonical stock routed as `SMART` is not preserved on round-trip. Explicit US exchange names (`NYSE` → `XNYS`, `NASDAQ` → `XNAS`, `AMEX` → `ARCX`) and curated international exchanges do map back to their MIC.
 
 ## Project Structure
 
@@ -870,7 +874,7 @@ Unless noted otherwise, all properties below are required.
 
 ### `TwsHistoricalDataProvider`
 
-Implements `IMarketDataProvider` using the Interactive Brokers API. Defaults to US stock contracts (`SecType = "STK"`, `Currency = "USD"`, `Exchange = "SMART"`).
+Implements `ICanonicalMarketDataProvider` (which extends `IMarketDataProvider`) using the Interactive Brokers API. Defaults to US stock contracts (`SecType = "STK"`, `Currency = "USD"`, `Exchange = "SMART"`).
 
 | Member | Returns | Description |
 |---|---|---|
@@ -879,9 +883,11 @@ Implements `IMarketDataProvider` using the Interactive Brokers API. Defaults to 
 | `GetCandlesAsync(symbol, asOf, count)` | `Task<IReadOnlyList<Candle>>` | Retrieve the last N trading-day candles up to a date. |
 | `GetLatestCandleAsync(symbol)` | `Task<Candle?>` | Retrieve the most recent candle. Uses a 2-hour lookback window. |
 
+Constructor: `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null, IIbContractResolver? contractResolver = null)`.
+
 ### `InteractiveBrokersClient`
 
-Low-level client over the official OpenTws.IbApi library. Manages a single socket connection and translates IB callbacks into task-based methods.
+Low-level client over the official OpenTws.IbApi library. Manages a single socket connection and translates IB callbacks into task-based methods. Implements `IInteractiveBrokersClient` and `IIbContractResolver` (`ResolveContractAsync`).
 
 | Member | Returns | Description |
 |---|---|---|
@@ -893,6 +899,7 @@ Low-level client over the official OpenTws.IbApi library. Manages a single socke
 | `GetExecutionsAsync(connectionInfo, filter)` | `Task<IReadOnlyList<ExecutionFill>>` | Full execution lots with commission and P&L |
 | `GetHistoricalCandlesAsync(connectionInfo, contract, from, to)` | `Task<IReadOnlyList<Candle>>` | Historical OHLCV for a specific `IBApi.Contract` |
 | `GetOptionPricesAsync(connectionInfo, symbol, scope = null, cancellationToken = default)` | `Task<IReadOnlyList<OptionQuote>>` | Current option premium quotes for a symbol |
+| `ResolveContractAsync(connectionInfo, contract, cancellationToken)` | `Task<Contract>` | Authoritative ConId resolution via `reqContractDetails` with `reqMatchingSymbols` fallback |
 
 ### `InteractiveBrokersProvider`
 
@@ -913,7 +920,7 @@ Implements `IPortfolioProvider` and `IOptionsProvider` using an `InteractiveBrok
 
 ### `YahooFinanceProvider`
 
-Implements `IMarketDataProvider` and `IOptionsProvider` using the Yahoo Finance v8 chart API and v7 options endpoint. Accepts an `HttpClient` and an optional `baseUri` override for testing.
+Implements `ICanonicalMarketDataProvider` (which extends `IMarketDataProvider`) and `IOptionsProvider` using the Yahoo Finance v8 chart API and v7 options endpoint. Accepts an `HttpClient` and optional `baseUri`, `retryOptions`, and `translator` parameters.
 
 | Member | Returns | Description |
 |---|---|---|

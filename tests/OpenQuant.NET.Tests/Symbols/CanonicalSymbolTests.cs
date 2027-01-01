@@ -35,7 +35,7 @@ public class CanonicalSymbolTests
 
     // Root validation
     [Fact]
-    public void Constructor_NullRoot_ThrowsArgumentException()
+    public void Constructor_NullRoot_ThrowsArgumentNullException()
     {
         Assert.Throws<ArgumentNullException>(() => new CanonicalSymbol(null!));
     }
@@ -149,9 +149,9 @@ public class CanonicalSymbolTests
     [Fact]
     public void Constructor_ValidMicWithDigits_IsAccepted()
     {
-        var symbol = new CanonicalSymbol("AAPL", exchangeMic: "XNAS");
+        var symbol = new CanonicalSymbol("AAPL", exchangeMic: "X1NS");
 
-        Assert.Equal("XNAS", symbol.ExchangeMic);
+        Assert.Equal("X1NS", symbol.ExchangeMic);
     }
 
     // Option requirements
@@ -481,5 +481,212 @@ public class CanonicalSymbolTests
         Assert.Equal("translation failed", ex.Message);
         Assert.Equal("AAPL", ex.Symbol);
         Assert.Same(inner, ex.InnerException);
+    }
+
+    // Finding 12: Multiplier validation
+    [Fact]
+    public void Constructor_Option_Multiplier_ValidNumber_IsAccepted()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            expiration: Expiration,
+            strike: 150m,
+            right: OptionRight.Call,
+            multiplier: "50");
+
+        Assert.Equal("50", symbol.Multiplier);
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_Whitespace_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("AAPL", AssetClass.Option, expiration: Expiration, strike: 150m, right: OptionRight.Call, multiplier: " "));
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_NonNumeric_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("AAPL", AssetClass.Option, expiration: Expiration, strike: 150m, right: OptionRight.Call, multiplier: "abc"));
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_Zero_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("AAPL", AssetClass.Option, expiration: Expiration, strike: 150m, right: OptionRight.Call, multiplier: "0"));
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_Negative_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("AAPL", AssetClass.Option, expiration: Expiration, strike: 150m, right: OptionRight.Call, multiplier: "-5"));
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_WhitespaceTrimmed()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            expiration: Expiration,
+            strike: 150m,
+            right: OptionRight.Call,
+            multiplier: " 100 ");
+
+        Assert.Equal("100", symbol.Multiplier);
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_ThousandsSeparator_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("AAPL", AssetClass.Option, expiration: Expiration, strike: 150m, right: OptionRight.Call, multiplier: "1,000"));
+    }
+
+    [Fact]
+    public void Constructor_Option_Multiplier_Decimal_Works()
+    {
+        var symbol = new CanonicalSymbol(
+            "AAPL",
+            AssetClass.Option,
+            expiration: Expiration,
+            strike: 150m,
+            right: OptionRight.Call,
+            multiplier: "100.5");
+
+        Assert.Equal("100.5", symbol.Multiplier);
+    }
+
+    [Fact]
+    public void Constructor_Future_Multiplier_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("ES", AssetClass.Future, multiplier: "50"));
+    }
+
+    // Finding 6: Forex/Crypto root validation
+    [Fact]
+    public void Constructor_Forex_DefaultCurrency_FromRootQuote()
+    {
+        var symbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex);
+
+        Assert.Equal("EUR.USD", symbol.Root);
+        Assert.Equal("USD", symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Crypto_DefaultCurrency_FromRootQuote()
+    {
+        var symbol = new CanonicalSymbol("BTC.USD", AssetClass.Crypto);
+
+        Assert.Equal("BTC.USD", symbol.Root);
+        Assert.Equal("USD", symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Forex_ExplicitMatchingCurrency_Accepted()
+    {
+        var symbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex, "USD");
+
+        Assert.Equal("USD", symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Forex_MismatchedCurrency_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("EUR.USD", AssetClass.Forex, "JPY"));
+    }
+
+    [Fact]
+    public void Constructor_Crypto_MismatchedCurrency_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new CanonicalSymbol("BTC.USD", AssetClass.Crypto, "EUR"));
+    }
+
+    [Fact]
+    public void Constructor_Forex_MalformedRoot_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol("EURUSD", AssetClass.Forex));
+    }
+
+    [Fact]
+    public void Constructor_Forex_RootTrailingDot_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol("EUR.", AssetClass.Forex));
+    }
+
+    [Fact]
+    public void Constructor_Forex_RootLeadingDot_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol(".USD", AssetClass.Forex));
+    }
+
+    [Fact]
+    public void Constructor_Forex_RootInvalidQuoteLength_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol("EURO.USD", AssetClass.Forex));
+    }
+
+    [Fact]
+    public void Constructor_Crypto_MalformedRoot_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol("BTCUSD", AssetClass.Crypto));
+    }
+
+    [Fact]
+    public void Constructor_Crypto_RootTrailingDot_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol("BTC.", AssetClass.Crypto));
+    }
+
+    [Fact]
+    public void Constructor_Crypto_RootLeadingDot_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol(".USD", AssetClass.Crypto));
+    }
+
+    [Fact]
+    public void Constructor_Crypto_RootInvalidQuoteLength_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new CanonicalSymbol("ETHEREUM.USD", AssetClass.Crypto));
+    }
+
+    // L2: Forex/Crypto currency normalization with case/whitespace
+    [Fact]
+    public void Constructor_Forex_LowercaseCurrency_Normalized()
+    {
+        var symbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex, "usd");
+
+        Assert.Equal("USD", symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Forex_WhitespaceCurrency_Normalized()
+    {
+        var symbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex, " USD ");
+
+        Assert.Equal("USD", symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Crypto_LowercaseCurrency_Normalized()
+    {
+        var symbol = new CanonicalSymbol("BTC.USD", AssetClass.Crypto, "usd");
+
+        Assert.Equal("USD", symbol.Currency);
+    }
+
+    [Fact]
+    public void Constructor_Crypto_WhitespaceCurrency_Normalized()
+    {
+        var symbol = new CanonicalSymbol("BTC.USD", AssetClass.Crypto, " USD ");
+
+        Assert.Equal("USD", symbol.Currency);
     }
 }

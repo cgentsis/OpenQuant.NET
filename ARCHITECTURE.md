@@ -97,7 +97,7 @@ consistently across Yahoo Finance and Interactive Brokers.
 - **Authoritative IB conId resolution.** `IIbContractResolver` (implemented by
   `InteractiveBrokersClient.ResolveContractAsync`) resolves a canonical symbol to an
   authoritative IB `ConId` via `reqContractDetails` with unique-match detection
-  (`FindUniqueMatch`: exact > SMART > candidate, deduped by `ConId`; ambiguity throws)
+  (`FindUniqueMatch`: exact symbol > requested exchange > `SMART` > other exact-symbol matches, deduped by `ConId`; multiple distinct `ConId`s in the selected tier throw `SymbolTranslationException`; no non-matching symbol substitution)
   and a `reqMatchingSymbols` fallback. `TwsHistoricalDataProvider` consumes it
   optionally (4th ctor parameter `IIbContractResolver? contractResolver`); when
   present, canonical IB lookups use the resolved contract rather than the
@@ -120,10 +120,16 @@ consistently across Yahoo Finance and Interactive Brokers.
 
 ### Known limitation
 
-IB round-trip loses exchange-MIC fidelity for US stocks: a canonical US stock with
-`ExchangeMic` `XNAS`/`ARCX` translates to IB as `SMART/USD`, and `FromIbContract` maps
-`SMART/USD` back to `XNYS`, so `XNAS → XNYS` on round-trip. Documented in the README
-as a known limitation.
+IB round-trip loses exchange-MIC fidelity for US stocks routed via `SMART`: a canonical US stock with
+`ExchangeMic` `XNAS`/`ARCX`/`XNYS` translates to IB as `SMART/USD`, and `FromIbContract` maps
+`SMART/USD` back to `ExchangeMic = null` (home/default listing), so the explicit MIC is lost on round-trip.
+Explicit exchange names (`NYSE` → `XNYS`, `NASDAQ` → `XNAS`, `AMEX` → `ARCX`) and curated international
+exchanges do map back to their MIC.
+
+`FromYahooSymbol` returns `ExchangeMic = null` for US stocks, class shares, indices, futures, FX, and crypto,
+but returns the curated MIC (e.g. `XETR` for `.DE` suffix) for international equities.
+Any `ExchangeMic` set on the canonical symbol is lost on round-trip through Yahoo for non-international equities.
+Documented in the README as a known limitation.
 
 ## Dependency direction
 
@@ -281,12 +287,10 @@ New (2026-12-27 plan):
 
 New (2026-12-22 plan):
 
-- `IInteractiveBrokersClient` / `InteractiveBrokersClient` gain
-  `ResolveContractAsync(IbConnectionInfo, Contract, CancellationToken)` implementing
-  `IIbContractResolver`: `reqContractDetails` → `FindUniqueMatch` (exact > SMART >
-  candidate, deduped by `ConId`; ambiguity throws `SymbolTranslationException`) →
-  `reqMatchingSymbols` fallback. `EWrapperImpl` gains the matching
-  request/callback pairs and abandon/cancel cleanup. `TwsHistoricalDataProvider`
+- `InteractiveBrokersClient` gains `ResolveContractAsync` implementing the separate
+  `IIbContractResolver` interface (`IInteractiveBrokersClient` is intentionally unchanged so
+  existing fakes/implementers keep compiling): `reqContractDetails` → `FindUniqueMatch` (exact symbol > requested exchange > `SMART` > other exact-symbol matches, deduped by `ConId`; multiple distinct `ConId`s in the selected tier throw `SymbolTranslationException`; no non-matching symbol substitution) → `reqMatchingSymbols` fallback. `EWrapperImpl` gains the
+  matching request/callback pairs and abandon/cancel cleanup. `TwsHistoricalDataProvider`
   implements `ICanonicalMarketDataProvider` and optionally consumes the resolver
   (4th ctor parameter `IIbContractResolver? contractResolver`).
 
@@ -299,7 +303,7 @@ No retry logic exists in `src` today. A shared internal helper
 (`BaseDelay * Multiplier^attempt`, capped by `MaxDelay`), honours a
 `Retry-After` hint when the call site supplies one (Yahoo only — IB failures are
 API errors, not HTTP headers), and stops after a configurable `MaxRetries`.
-Policy is configured per provider via an internal `RetryOptions` record supplied
+Policy is configured per provider via a `RetryOptions` record supplied
 through constructor parameters (Yahoo: optional parameter on the existing ctor;
 IB: optional parameter on the new ctor overload).
 
@@ -321,9 +325,9 @@ the calendar-day difference between the current date and the expiry date
   the TWS `ErrorCode`; error `200` is non-transient (never retried).
 - A missing option tick (IB) or missing JSON field (Yahoo) is represented as
   `null` in `OptionQuote`, not an exception.
-- Symbol translation failures throw `SymbolTranslationException` (a
-  `InvalidOperationException` subclass) with context about the canonical symbol
-  and the provider target.
+- Symbol translation failures throw `SymbolTranslationException` (derived from `Exception`)
+  carrying the offending symbol in `Symbol` and context about the canonical symbol and the
+  provider target.
 
 ### Performance
 

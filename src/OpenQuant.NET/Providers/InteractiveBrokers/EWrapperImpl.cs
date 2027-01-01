@@ -91,7 +91,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
     private HistoricalDataState? _historicalData;
 
-    private TaskCompletionSource<ContractDescription[]>? _symbolSamples;
+    private readonly Dictionary<int, TaskCompletionSource<ContractDescription[]>> _symbolSamples = new();
 
     private TaskCompletionSource<bool> _apiReady = CreateApiReadySource();
 
@@ -188,6 +188,7 @@ internal sealed class EWrapperImpl : DefaultEWrapper
                 failed |= FailHistoricalData(id, exception);
                 failed |= FailContractDetails(id, exception);
                 failed |= FailSnapshotMarketData(id, exception);
+                failed |= FailSymbolSamples(id, exception);
 
                 if (!failed)
                 {
@@ -652,15 +653,13 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     {
         lock (_lock)
         {
-            var completion = Interlocked.Exchange(ref _symbolSamples, null);
-
-            if (completion is null)
+            if (!_symbolSamples.Remove(reqId, out var tcs))
             {
                 Console.Error.WriteLine($"[IB] symbolSamples for reqId {reqId} with no pending request.");
                 return;
             }
 
-            completion.TrySetResult(contractDescriptions);
+            tcs.TrySetResult(contractDescriptions ?? Array.Empty<ContractDescription>());
         }
     }
 
@@ -1235,27 +1234,6 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <summary>
-    /// Registers a pending symbol samples request.
-    /// </summary>
-    /// <returns>A task completed by <c>symbolSamples</c> or faulted by an error callback.</returns>
-    internal Task<ContractDescription[]> RequestSymbolSamplesAsync()
-    {
-        lock (_lock)
-        {
-            var completion = Interlocked.CompareExchange(ref _symbolSamples, null, null);
-
-            if (completion is not null)
-            {
-                completion.TrySetException(new InvalidOperationException("A symbol samples request is already pending."));
-            }
-
-            var source = new TaskCompletionSource<ContractDescription[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Interlocked.Exchange(ref _symbolSamples, source);
-            return source.Task;
-        }
-    }
-
-    /// <summary>
     /// Removes a pending snapshot market-data request and cancels its task.
     /// </summary>
     /// <param name="reqId">The request identifier to abandon.</param>
@@ -1272,16 +1250,16 @@ internal sealed class EWrapperImpl : DefaultEWrapper
     }
 
     /// <summary>
-    /// Removes the pending symbol samples request and cancels its task.
+    /// Removes a pending symbol samples request and cancels its task.
     /// </summary>
-    internal void AbandonSymbolSamplesRequest()
+    /// <param name="reqId">The request identifier to abandon.</param>
+    internal void AbandonSymbolSamplesRequest(int reqId)
     {
         lock (_lock)
         {
-            var completion = Interlocked.Exchange(ref _symbolSamples, null);
-            if (completion is not null)
+            if (_symbolSamples.Remove(reqId, out var tcs))
             {
-                completion.TrySetCanceled();
+                tcs.TrySetCanceled();
             }
         }
     }
@@ -1309,6 +1287,39 @@ internal sealed class EWrapperImpl : DefaultEWrapper
         }
 
         FailApiReady(exception);
+    }
+
+    /// <summary>
+    /// Returns whether a symbol samples request is still pending for the specified request ID.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <returns><c>true</c> if the request is still pending; otherwise <c>false</c>.</returns>
+    internal bool HasPendingSymbolSamplesRequest(int reqId)
+    {
+        lock (_lock)
+        {
+            return _symbolSamples.ContainsKey(reqId);
+        }
+    }
+
+    /// <summary>
+    /// Registers a pending symbol samples request.
+    /// </summary>
+    /// <param name="reqId">The request identifier sent to IB.</param>
+    /// <returns>A task completed by <c>symbolSamples</c> or faulted by an error callback.</returns>
+    internal Task<ContractDescription[]> RequestSymbolSamplesAsync(int reqId)
+    {
+        lock (_lock)
+        {
+            if (_symbolSamples.Remove(reqId, out var existing))
+            {
+                existing.TrySetException(new InvalidOperationException($"Symbol samples request {reqId} is already pending."));
+            }
+
+            var tcs = new TaskCompletionSource<ContractDescription[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _symbolSamples[reqId] = tcs;
+            return tcs.Task;
+        }
     }
 
     /// <summary>
@@ -1646,8 +1657,12 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
         _marketData.Clear();
 
-        var symbolSamples = Interlocked.Exchange(ref _symbolSamples, null);
-        symbolSamples?.TrySetException(exception);
+        foreach (TaskCompletionSource<ContractDescription[]> tcs in _symbolSamples.Values)
+        {
+            tcs.TrySetException(exception);
+        }
+
+        _symbolSamples.Clear();
     }
 
     /// <summary>
@@ -1781,6 +1796,23 @@ internal sealed class EWrapperImpl : DefaultEWrapper
 
         CancelSnapshotMarketDataTimeout(state);
         state.Completion.TrySetException(exception);
+        return true;
+    }
+
+    /// <summary>
+    /// Fails a pending symbol-samples request. Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="exception">The exception to surface.</param>
+    /// <returns><c>true</c> when a request was failed.</returns>
+    private bool FailSymbolSamples(int reqId, Exception exception)
+    {
+        if (!_symbolSamples.Remove(reqId, out var tcs))
+        {
+            return false;
+        }
+
+        tcs.TrySetException(exception);
         return true;
     }
 

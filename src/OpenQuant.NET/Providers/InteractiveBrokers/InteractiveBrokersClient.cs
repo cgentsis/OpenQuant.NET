@@ -86,6 +86,11 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     internal int MaxConcurrentSnapshots { get; set; } = 8;
 
     /// <summary>
+    /// Gets the callback wrapper for driving IB callbacks in unit tests.
+    /// </summary>
+    internal EWrapperImpl Wrapper => _wrapper;
+
+    /// <summary>
     /// Gets or sets the snapshot market-data timeout in milliseconds forwarded to the wrapper.
     /// Defaults to the wrapper's default (5000 ms). Intended for tests.
     /// </summary>
@@ -596,7 +601,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
 
         try
         {
-            Send(() => _socket.reqContractDetails(reqId, candidate));
+            SendContractDetailsRequest(reqId, candidate);
             IReadOnlyList<ContractDetails> details = await task.WaitAsync(
                 TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
 
@@ -605,7 +610,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
                 return await ResolveViaMatchingSymbolsAsync(candidate, cancellationToken).ConfigureAwait(false);
             }
 
-            Contract? uniqueMatch = FindUniqueMatch(details, candidate.Symbol, candidate.SecType, candidate.Currency);
+            Contract? uniqueMatch = FindUniqueMatch(details, candidate.Symbol, candidate.SecType, candidate.Currency, candidate);
             if (uniqueMatch is not null)
             {
                 return new Contract
@@ -706,90 +711,248 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
 
     /// <summary>
     /// Finds a unique contract among details matching the expected symbol, security type, and currency.
-    /// Prefers exact symbol matches over SMART, then candidates. Throws on ambiguous ConIds within
-    /// the same tier. Ignores ConId less than or equal to zero and deduplicates identical ConIds.
+    /// Returns the first contract in the highest-preference tier that contains exactly one distinct ConId.
+    /// Tiers (in order): requested exchange preference, <c>SMART</c> exchange, all matching-symbol candidates.
+    /// Throws <see cref="SymbolTranslationException"/> when the selected tier has multiple distinct ConIds.
+    /// Ignores ConId less than or equal to zero and deduplicates identical ConIds.
+    /// Symbol comparison is case-insensitive and normalizes dots and spaces for class-share equivalence.
+    /// When <paramref name="requestedContract"/> is supplied, derivative terms (strike, right, expiry)
+    /// and exchange preference are also applied. Returns <c>null</c> when no exact match exists.
     /// </summary>
+    /// <param name="details">The contract details returned by IB.</param>
+    /// <param name="expectedSymbol">The expected ticker symbol.</param>
+    /// <param name="expectedSecType">The expected security type (e.g. "STK", "OPT").</param>
+    /// <param name="expectedCurrency">The expected currency (e.g. "USD").</param>
+    /// <param name="requestedContract">Optional contract providing exchange preference and derivative terms.</param>
+    /// <returns>A matching <see cref="Contract"/>, or <c>null</c> when no exact match is found.</returns>
+    /// <exception cref="SymbolTranslationException">Thrown when multiple distinct ConIds match the same symbol within the same preference tier.</exception>
     internal static Contract? FindUniqueMatch(
         IReadOnlyList<ContractDetails> details,
         string expectedSymbol,
         string expectedSecType,
-        string expectedCurrency)
+        string expectedCurrency,
+        Contract? requestedContract = null)
     {
-        Contract? exactMatch = null;
-        int? exactMatchConId = null;
-        Contract? smartMatch = null;
-        int? smartMatchConId = null;
-        Contract? candidateMatch = null;
+        var filtered = new List<Contract>();
         var seenConIds = new HashSet<int>();
+        var expectedSecTypeUpper = expectedSecType.ToUpperInvariant();
+        var expectedCurrencyUpper = expectedCurrency.ToUpperInvariant();
+        var requestedExchange = requestedContract?.Exchange;
 
-        foreach (Contract contract in details.Select(d => d.Contract).Where(c => c is not null && c.ConId > 0))
+        // Track whether the requested expiry is 8-char (day-level) so we can prefer exact day matches.
+        bool reqExpiryIsDayLevel = requestedContract is not null
+            && !string.IsNullOrWhiteSpace(requestedContract.LastTradeDateOrContractMonth)
+            && requestedContract.LastTradeDateOrContractMonth.Length == 8
+            && (requestedContract.SecType?.ToUpperInvariant() == "OPT" || requestedContract.SecType?.ToUpperInvariant() == "FUT");
+
+        foreach (Contract? c in details.Where(d => d.Contract is not null && d.Contract.ConId > 0).Select(d => d.Contract))
         {
-            // Ignore duplicate ContractDetails entries with the same ConId.
-            if (!seenConIds.Add(contract.ConId))
+            if (c is null)
             {
                 continue;
             }
 
-            string actualSecType = (contract.SecType ?? string.Empty).ToUpperInvariant();
-            if (!string.Equals(expectedSecType, actualSecType, StringComparison.Ordinal))
+            // Deduplicate by ConId (first seen wins).
+            if (!seenConIds.Add(c.ConId))
             {
                 continue;
             }
 
-            string actualCurrency = (contract.Currency ?? string.Empty).ToUpperInvariant();
-            if (!string.Equals(expectedCurrency, actualCurrency, StringComparison.Ordinal))
+            // SecType must match (case-insensitive).
+            string actualSecType = (c.SecType ?? string.Empty).ToUpperInvariant();
+            if (!string.Equals(expectedSecTypeUpper, actualSecType, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            if (!string.Equals(contract.Symbol, expectedSymbol, StringComparison.OrdinalIgnoreCase))
+            // Currency must match (case-insensitive).
+            string actualCurrency = (c.Currency ?? string.Empty).ToUpperInvariant();
+            if (!string.Equals(expectedCurrencyUpper, actualCurrency, StringComparison.Ordinal))
             {
-                // Symbol doesn't match candidate — this is a related contract, not the exact one.
-                // Prefer SMART exchange for the fallback match.
-                if (string.Equals(contract.Exchange, "SMART", StringComparison.Ordinal))
+                continue;
+            }
+
+            // Symbol must match (case-insensitive, dot/space normalized for class shares).
+            if (!SymbolsMatch(c.Symbol, expectedSymbol))
+            {
+                continue;
+            }
+
+            // Derivative term filtering: when the requested contract specifies strike, right, or expiry,
+            // only include contracts that match those terms.
+            if (requestedContract is not null && (actualSecType == "OPT" || actualSecType == "FUT"))
+            {
+                if (requestedContract.Strike > 0 && Math.Abs(c.Strike - requestedContract.Strike) > 1e-9)
                 {
-                    if (smartMatchConId is not null && smartMatchConId != contract.ConId)
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(requestedContract.Right)
+                    && !string.Equals(requestedContract.Right, c.Right, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(requestedContract.LastTradeDateOrContractMonth))
+                {
+                    string reqExpiry = requestedContract.LastTradeDateOrContractMonth;
+                    string contractExpiry = c.LastTradeDateOrContractMonth ?? string.Empty;
+
+                    if (reqExpiry.Length == 8 && contractExpiry.Length >= 8)
                     {
-                        throw new SymbolTranslationException(
-                            $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
-                            $"multiple SMART-matched contracts found (ConIds {smartMatchConId} and {contract.ConId}).");
+                        // Exact 8-char day-level match.
+                        if (!reqExpiry.Equals(contractExpiry[..8], StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
                     }
-
-                    smartMatch = contract;
-                    smartMatchConId = contract.ConId;
-                }
-                else if (candidateMatch is null)
-                {
-                    candidateMatch = contract;
+                    else if (reqExpiry.Length == 8 && contractExpiry.Length == 6)
+                    {
+                        // Requested day-level but contract is month-only — still allow as fallback.
+                        if (!reqExpiry[..6].Equals(contractExpiry, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                    }
+                    else if (reqExpiry.Length == 6 && contractExpiry.Length >= 6)
+                    {
+                        if (!reqExpiry.Equals(contractExpiry[..6], StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                    }
+                    else if (!string.Equals(reqExpiry, contractExpiry, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
                 }
             }
-            else
+
+            filtered.Add(c);
+        }
+
+        if (filtered.Count == 0)
+        {
+            return null;
+        }
+
+        // When requested expiry is day-level (8-char), prefer exact day matches over month-only.
+        if (reqExpiryIsDayLevel)
+        {
+            var exactDayMatches = filtered.Where(c =>
+                !string.IsNullOrWhiteSpace(c.LastTradeDateOrContractMonth)
+                && c.LastTradeDateOrContractMonth.Length >= 8
+                && string.Equals(requestedContract!.LastTradeDateOrContractMonth, c.LastTradeDateOrContractMonth[..8], StringComparison.Ordinal)).ToList();
+            if (exactDayMatches.Count > 0)
             {
-                // Exact symbol match — prefer this one.
-                if (exactMatchConId is not null && exactMatchConId != contract.ConId)
-                {
-                    throw new SymbolTranslationException(
-                        $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
-                        $"multiple exact-matched contracts found (ConIds {exactMatchConId} and {contract.ConId}).");
-                }
-
-                exactMatch = contract;
-                exactMatchConId = contract.ConId;
+                filtered = exactDayMatches;
             }
         }
 
-        if (exactMatch is not null)
+        // Preference tiering: requested exchange > SMART > all.
+        var requestedTier = new List<Contract>();
+        var smartTier = new List<Contract>();
+        var allTier = new List<Contract>();
+
+        foreach (Contract c in filtered)
         {
-            return exactMatch;
+            if (!string.IsNullOrWhiteSpace(requestedExchange)
+                && !string.Equals(requestedExchange, "SMART", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(c.Exchange, requestedExchange, StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(c.Exchange, "SMART", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(c.PrimaryExch, requestedExchange, StringComparison.OrdinalIgnoreCase))))
+            {
+                requestedTier.Add(c);
+                continue;
+            }
+
+            if (string.Equals(c.Exchange, "SMART", StringComparison.OrdinalIgnoreCase))
+            {
+                smartTier.Add(c);
+                continue;
+            }
+
+            allTier.Add(c);
         }
 
-        if (smartMatch is not null)
+        // Determine selected tier in order of preference.
+        List<Contract> selectedTier;
+        string tierKind;
+
+        if (!string.IsNullOrWhiteSpace(requestedExchange)
+            && !string.Equals(requestedExchange, "SMART", StringComparison.OrdinalIgnoreCase)
+            && requestedTier.Count > 0)
         {
-            return smartMatch;
+            selectedTier = DedupeByConId(requestedTier);
+            tierKind = $"exchange '{requestedExchange}'";
+        }
+        else if (smartTier.Count > 0)
+        {
+            selectedTier = DedupeByConId(smartTier);
+            tierKind = "SMART";
+        }
+        else
+        {
+            selectedTier = DedupeByConId(allTier);
+            tierKind = "all matching";
         }
 
-        return candidateMatch;
+        if (selectedTier.Count == 0)
+        {
+            return null;
+        }
+
+        if (selectedTier.Count == 1)
+        {
+            return selectedTier[0];
+        }
+
+        var distinctConIds = selectedTier.Select(c => c.ConId).Distinct().ToList();
+        throw new SymbolTranslationException(
+            $"Ambiguous contract resolution for symbol '{expectedSymbol}': " +
+            $"multiple contracts in {tierKind} tier (ConIds {string.Join(", ", distinctConIds)}).",
+            expectedSymbol);
     }
+
+    /// <summary>
+    /// Wraps the socket's <c>eConnect</c> call. Intended as a test seam so that
+    /// subclasses can avoid opening a real network socket during unit tests.
+    /// </summary>
+    /// <param name="host">The TWS/IB Gateway host.</param>
+    /// <param name="port">The TWS/IB Gateway port.</param>
+    /// <param name="clientId">The client identifier.</param>
+    internal virtual void ConnectSocket(string host, int port, int clientId) =>
+        _socket.eConnect(host, port, clientId);
+
+    /// <summary>
+    /// Wraps the socket's <c>IsConnected</c> check. Intended as a test seam.
+    /// </summary>
+    /// <returns><c>true</c> when the socket reports connected.</returns>
+    internal virtual bool IsSocketConnected() => _socket.IsConnected();
+
+    /// <summary>
+    /// Wraps the socket's <c>eDisconnect</c> call. Intended as a test seam so that
+    /// cleanup methods do not hang on a fake socket.
+    /// </summary>
+    internal virtual void DisconnectSocket() => _socket.eDisconnect();
+
+    /// <summary>
+    /// Sends a <c>reqContractDetails</c> request on the socket. Intended as a test seam so that
+    /// unit tests can intercept the request and drive callbacks without a live TWS connection.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="contract">The contract to request details for.</param>
+    internal virtual void SendContractDetailsRequest(int reqId, Contract contract) =>
+        Send(() => _socket.reqContractDetails(reqId, contract));
+
+    /// <summary>
+    /// Sends a <c>reqMatchingSymbols</c> request on the socket. Intended as a test seam so that
+    /// unit tests can intercept the request and drive callbacks without a live TWS connection.
+    /// </summary>
+    /// <param name="reqId">The request identifier.</param>
+    /// <param name="pattern">The symbol pattern to search.</param>
+    internal virtual void SendMatchingSymbolsRequest(int reqId, string pattern) =>
+        Send(() => _socket.reqMatchingSymbols(reqId, pattern));
 
     /// <summary>
     /// Ensures a connection is established and the reader can dispatch callbacks.
@@ -805,7 +968,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     {
         ThrowIfDisposed();
 
-        if (_socket.IsConnected())
+        if (IsSocketConnected())
         {
             return;
         }
@@ -818,7 +981,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
 
             ThrowIfDisposed();
 
-            if (_socket.IsConnected())
+            if (IsSocketConnected())
             {
                 return;
             }
@@ -838,10 +1001,10 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
 
                 // Sync eConnect uses _signal exclusively (RunReader uses _runSignal), so its internal
                 // handshake loop cannot lose signals; eConnect also sends startApi() on serverVersion.
-                _socket.eConnect(connectionInfo.Host, connectionInfo.Port, connectionInfo.ClientId);
+                ConnectSocket(connectionInfo.Host, connectionInfo.Port, connectionInfo.ClientId);
 
                 DateTimeOffset deadline = DateTimeOffset.UtcNow + _connectTimeout;
-                while (!_socket.IsConnected() && DateTimeOffset.UtcNow < deadline)
+                while (!IsSocketConnected() && DateTimeOffset.UtcNow < deadline)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
@@ -854,7 +1017,7 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
                     await Task.Delay(ConnectPollInterval, cancellationToken).ConfigureAwait(false);
                 }
 
-                if (!_socket.IsConnected())
+                if (!IsSocketConnected())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     string detail = string.IsNullOrEmpty(_wrapper.LastError) ? string.Empty : $" Last error: {_wrapper.LastError}";
@@ -924,8 +1087,9 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
         }
 
         Contract? underlying = stockDetails
+            .Where(d => d.Contract is not null && d.Contract.ConId > 0)
             .Select(d => d.Contract)
-            .FirstOrDefault(c => c is { ConId: > 0 });
+            .FirstOrDefault();
 
         if (underlying is null)
         {
@@ -1096,6 +1260,32 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     }
 
     /// <summary>
+    /// Deduplicates contracts by ConId, returning the first contract for each ConId.
+    /// </summary>
+    /// <param name="contracts">The contracts to deduplicate.</param>
+    /// <returns>A new list with one contract per distinct ConId.</returns>
+    private static List<Contract> DedupeByConId(IEnumerable<Contract> contracts) =>
+        contracts.GroupBy(c => c.ConId).Select(g => g.First()).ToList();
+
+    /// <summary>
+    /// Determines whether two symbol strings match, normalizing dots and spaces for class-share equivalence.
+    /// </summary>
+    /// <param name="contractSymbol">The symbol from the IB contract.</param>
+    /// <param name="expectedSymbol">The expected symbol.</param>
+    /// <returns><c>true</c> when the symbols match after normalization.</returns>
+    private static bool SymbolsMatch(string? contractSymbol, string expectedSymbol)
+    {
+        if (string.IsNullOrWhiteSpace(contractSymbol))
+        {
+            return false;
+        }
+
+        string normalizedContract = contractSymbol.Replace('.', ' ');
+        string normalizedExpected = expectedSymbol.Replace('.', ' ');
+        return string.Equals(normalizedContract, normalizedExpected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Maps an IB <see cref="Contract"/> and snapshot to an <see cref="OptionQuote"/>.
     /// </summary>
     private static OptionQuote MapToQuote(Contract contract, OptionSnapshot snapshot)
@@ -1234,12 +1424,6 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     }
 
     /// <summary>
-    /// Returns the next request identifier. Identifiers start at 1.
-    /// </summary>
-    /// <returns>A unique request identifier.</returns>
-    private int NextRequestId() => Interlocked.Increment(ref _nextReqId);
-
-    /// <summary>
     /// Resolves the account to use, preferring the configured account over the one reported by IB.
     /// </summary>
     /// <param name="connectionInfo">Connection configuration.</param>
@@ -1283,11 +1467,16 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
     {
         _wrapper.FailAllPending(new InvalidOperationException("IB connection attempt failed; previous request results are unavailable."));
 
-        TrySend(() => _socket.eDisconnect());
-
-        _reader = null;
-        _runSignal.issueSignal();
-        _wrapper.ResetApiReady();
+        try
+        {
+            TrySend(() => DisconnectSocket());
+        }
+        finally
+        {
+            _reader = null;
+            _runSignal.issueSignal();
+            _wrapper.ResetApiReady();
+        }
     }
 
     /// <summary>
@@ -1390,26 +1579,38 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
         }
     }
 
+    /// <summary>
+    /// Returns the next request identifier. Identifiers start at 1.
+    /// </summary>
+    /// <returns>A unique request identifier.</returns>
+    private int NextRequestId() => Interlocked.Increment(ref _nextReqId);
+
     private async Task<Contract> ResolveViaMatchingSymbolsAsync(
         Contract candidate,
         CancellationToken cancellationToken)
     {
         int reqId = NextRequestId();
-        Task<ContractDescription[]> task = _wrapper.RequestSymbolSamplesAsync();
-
-        Send(() => _socket.reqMatchingSymbols(reqId, candidate.Symbol));
+        Task<ContractDescription[]> task = _wrapper.RequestSymbolSamplesAsync(reqId);
 
         try
         {
+            SendMatchingSymbolsRequest(reqId, candidate.Symbol);
+
             ContractDescription[] descriptions = await task.WaitAsync(
                 TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
 
             string expectedSecType = candidate.SecType?.ToUpperInvariant() ?? string.Empty;
             string expectedCurrency = candidate.Currency?.ToUpperInvariant() ?? string.Empty;
             Contract? uniqueMatch = null;
+            var seenConIds = new HashSet<int>();
 
-            foreach (Contract? contract in descriptions.Select(d => d.Contract).Where(c => c is not null && c.ConId > 0))
+            foreach (Contract? contract in descriptions.Where(d => d.Contract is not null && d.Contract.ConId > 0).Select(d => d.Contract))
             {
+                if (!seenConIds.Add(contract.ConId))
+                {
+                    continue;
+                }
+
                 string actualSecType = (contract.SecType ?? string.Empty).ToUpperInvariant();
                 if (!string.Equals(expectedSecType, actualSecType, StringComparison.Ordinal))
                 {
@@ -1426,7 +1627,8 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
                 {
                     throw new SymbolTranslationException(
                         $"Ambiguous contract resolution for symbol '{candidate.Symbol}': " +
-                        $"multiple matching contracts found via reqMatchingSymbols (ConIds {uniqueMatch.ConId} and {contract.ConId}).");
+                        $"multiple matching contracts found via reqMatchingSymbols (ConIds {uniqueMatch.ConId} and {contract.ConId}).",
+                        candidate.Symbol);
                 }
 
                 uniqueMatch = contract;
@@ -1448,11 +1650,12 @@ public class InteractiveBrokersClient : IInteractiveBrokersClient, IIbContractRe
             }
 
             throw new SymbolTranslationException(
-                $"No matching contracts found for symbol '{candidate.Symbol}' via reqMatchingSymbols.");
+                $"No matching contracts found for symbol '{candidate.Symbol}' via reqMatchingSymbols.",
+                candidate.Symbol);
         }
         catch (Exception)
         {
-            _wrapper.AbandonSymbolSamplesRequest();
+            _wrapper.AbandonSymbolSamplesRequest(reqId);
             throw;
         }
     }

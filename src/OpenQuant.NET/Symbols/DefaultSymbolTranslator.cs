@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using IBApi;
 using OpenQuant.Models;
-using OpenQuant.Symbols;
 
 namespace OpenQuant.Symbols;
 
@@ -29,6 +28,36 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         "XNAS",
         "ARCX",
     };
+
+    /// <summary>
+    /// Mapping from IB exchange names to MIC codes for US stock exchanges.
+    /// Case-insensitive lookup.
+    /// </summary>
+    private static readonly Dictionary<string, string> UsIbExchangeToMic = new(StringComparer.OrdinalIgnoreCase)
+    {
+        { "NYSE", "XNYS" },
+        { "NASDAQ", "XNAS" },
+        { "AMEX", "ARCX" },
+    };
+
+    /// <summary>
+    /// Regex for validating a syntactically valid unadorned US stock ticker symbol.
+    /// Must be one or more dot-separated alphanumeric tokens.
+    /// Compiled with timeout to satisfy S6444.
+    /// </summary>
+    private static readonly Regex UsStockTickerPattern = new(
+        "^[A-Z0-9]+(\\.[A-Z0-9]+)*$",
+        RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Regex for validating a BASE.QUOTE root pattern for Forex and Crypto (e.g., "EUR.USD").
+    /// Compiled with timeout to satisfy S6444.
+    /// </summary>
+    private static readonly Regex ForexCryptoRootPattern = new(
+        "^[A-Z]{3}\\.[A-Z]{3}$",
+        RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
 
     /// <summary>Curated mapping from ISO 10383 MIC code to Yahoo suffix, IB exchange, and currency.</summary>
     private static readonly Dictionary<string, (string YahooSuffix, string IbExchange, string Currency)> InternationalEquityTable = new(StringComparer.OrdinalIgnoreCase)
@@ -133,7 +162,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         // Forex tickers end with '=X' (format: XXXXXX=X, exactly 8 characters).
         // Must also validate that the base quote is at least 6 characters
         // (two 3-letter currency codes) to reject malformed tickers like "EUR=X".
-        if (symbol.EndsWith("=X", StringComparison.Ordinal))
+        if (symbol.EndsWith("=X", StringComparison.OrdinalIgnoreCase))
         {
             var baseQuote = symbol[..^2];
             if (baseQuote.Length < 6)
@@ -155,8 +184,8 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         }
 
         // Check for malformed forex (contains =X but doesn't end with =X).
-        if (symbol.Contains("=X", StringComparison.Ordinal)
-            && !symbol.EndsWith("=X", StringComparison.Ordinal))
+        if (symbol.Contains("=X", StringComparison.OrdinalIgnoreCase)
+            && !symbol.EndsWith("=X", StringComparison.OrdinalIgnoreCase))
         {
             throw new SymbolTranslationException(
                 $"Invalid forex Yahoo ticker: '{symbol}'. Ticker contains '=X' but is not a valid forex format.",
@@ -164,14 +193,14 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         }
 
         // Futures tickers end with '=F' (format: XX=F, exactly 4 characters).
-        if (symbol.EndsWith("=F", StringComparison.Ordinal)
+        if (symbol.EndsWith("=F", StringComparison.OrdinalIgnoreCase)
             && symbol.Length == 4)
         {
             return FromYahooFuture(symbol);
         }
 
         // Reject malformed futures: '=F' suffix but wrong length.
-        if (symbol.EndsWith("=F", StringComparison.Ordinal))
+        if (symbol.EndsWith("=F", StringComparison.OrdinalIgnoreCase))
         {
             throw new SymbolTranslationException(
                 $"Invalid futures Yahoo ticker: '{symbol}'. Expected exactly 4 characters (XX=F).",
@@ -179,8 +208,8 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         }
 
         // Check for malformed futures (contains =F but doesn't end with =F).
-        if (symbol.Contains("=F", StringComparison.Ordinal)
-            && !symbol.EndsWith("=F", StringComparison.Ordinal))
+        if (symbol.Contains("=F", StringComparison.OrdinalIgnoreCase)
+            && !symbol.EndsWith("=F", StringComparison.OrdinalIgnoreCase))
         {
             throw new SymbolTranslationException(
                 $"Invalid futures Yahoo ticker: '{symbol}'. Ticker contains '=F' but is not a valid futures format.",
@@ -207,7 +236,8 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 if (mic is not null)
                 {
                     var root = symbol[..dotIndex];
-                    return new CanonicalSymbol(root, AssetClass.Stock, null, mic);
+                    var intlInfo = InternationalEquityTable[mic];
+                    return new CanonicalSymbol(root, AssetClass.Stock, intlInfo.Currency, mic);
                 }
 
                 throw new SymbolTranslationException(
@@ -249,7 +279,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             if (quote.Length == 1 && char.IsAsciiLetterUpper(quote[0])
                 && basePart.Length > 0 && basePart.All(c => char.IsAsciiLetter(c) || c == '-'))
             {
-                return new CanonicalSymbol(symbol.Replace('-', '.'), AssetClass.Stock, "USD", "XNYS");
+                return new CanonicalSymbol(symbol.Replace('-', '.'), AssetClass.Stock, "USD", null);
             }
 
             // Invalid format: dash found but doesn't match crypto or class-share.
@@ -259,7 +289,16 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         }
 
         // Default: assume US stock (no special separator found).
-        return new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        // Validate the symbol is a syntactically valid ticker.
+        var normalizedSymbol = symbol.ToUpperInvariant();
+        if (!UsStockTickerPattern.IsMatch(normalizedSymbol))
+        {
+            throw new SymbolTranslationException(
+                $"Invalid Yahoo ticker: '{symbol}'. Must be a valid unadorned ticker symbol.",
+                symbol);
+        }
+
+        return new CanonicalSymbol(normalizedSymbol, AssetClass.Stock, "USD", null);
     }
 
     /// <inheritdoc />
@@ -283,11 +322,6 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 symbol.Root),
         };
 
-        contract.Symbol = contract.Symbol ?? string.Empty;
-        contract.SecType = contract.SecType ?? string.Empty;
-        contract.Currency = contract.Currency ?? string.Empty;
-        contract.Exchange = contract.Exchange ?? string.Empty;
-
         return contract;
     }
 
@@ -301,18 +335,28 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
         var secType = contract.SecType?.ToUpperInvariant() ?? string.Empty;
 
-        return secType switch
+        try
         {
-            "STK" => FromIbStock(contract),
-            "IND" => FromIbIndex(contract),
-            "OPT" => FromIbOption(contract),
-            "FUT" => FromIbFuture(contract),
-            "CASH" => FromIbForex(contract),
-            "CRYPTO" => FromIbCrypto(contract),
-            _ => throw new SymbolTranslationException(
-                $"Unsupported IB security type: {contract.SecType}.",
-                contract.Symbol),
-        };
+            return secType switch
+            {
+                "STK" => FromIbStock(contract),
+                "IND" => FromIbIndex(contract),
+                "OPT" => FromIbOption(contract),
+                "FUT" => FromIbFuture(contract),
+                "CASH" => FromIbForex(contract),
+                "CRYPTO" => FromIbCrypto(contract),
+                _ => throw new SymbolTranslationException(
+                    $"Unsupported IB security type: {contract.SecType}.",
+                    contract.Symbol),
+            };
+        }
+        catch (ArgumentException ex)
+        {
+            throw new SymbolTranslationException(
+                $"Cannot map IB contract for symbol '{contract.Symbol}' to a canonical symbol: {ex.Message}",
+                contract.Symbol,
+                ex);
+        }
     }
 
     private static string ToYahooStock(CanonicalSymbol symbol)
@@ -361,13 +405,6 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static string ToYahooForex(CanonicalSymbol symbol)
     {
-        if (string.IsNullOrEmpty(symbol.Currency))
-        {
-            throw new SymbolTranslationException(
-                "Forex pair requires a currency (quote) to be set.",
-                symbol.Root);
-        }
-
         var parts = symbol.Root.Split('.');
         if (parts.Length != 2)
         {
@@ -381,13 +418,6 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static string ToYahooCrypto(CanonicalSymbol symbol)
     {
-        if (string.IsNullOrEmpty(symbol.Currency))
-        {
-            throw new SymbolTranslationException(
-                "Crypto pair requires a currency (quote) to be set.",
-                symbol.Root);
-        }
-
         var parts = symbol.Root.Split('.');
         if (parts.Length != 2)
         {
@@ -401,7 +431,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static CanonicalSymbol FromYahooForex(string yahooSymbol)
     {
-        var baseQuote = yahooSymbol[..^2];
+        var baseQuote = yahooSymbol[..^2].ToUpperInvariant();
         if (baseQuote.Length != 6 || !baseQuote.All(char.IsAsciiLetterUpper))
         {
             throw new SymbolTranslationException(
@@ -434,7 +464,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             mappedRoot,
             AssetClass.Future,
             "USD",
-            "XNYS",
+            null,
             expiration: null);
     }
 
@@ -482,7 +512,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 yahooSymbol);
         }
 
-        return new CanonicalSymbol(root, AssetClass.Index, "USD", "XNYS");
+        return new CanonicalSymbol(root, AssetClass.Index, "USD", null);
     }
 
     private static Contract ToIbStock(CanonicalSymbol symbol)
@@ -533,7 +563,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static Contract ToIbOption(CanonicalSymbol symbol)
     {
-        var right = symbol.Right == Models.OptionRight.Call ? "C" : "P";
+        var right = symbol.Right == OptionRight.Call ? "C" : "P";
         var strike = symbol.Strike ?? throw new SymbolTranslationException(
             "Option canonical symbol requires a strike price.",
             symbol.Root);
@@ -577,13 +607,6 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static Contract ToIbForex(CanonicalSymbol symbol)
     {
-        if (string.IsNullOrEmpty(symbol.Currency))
-        {
-            throw new SymbolTranslationException(
-                "Forex pair requires a currency (quote) to be set.",
-                symbol.Root);
-        }
-
         return new Contract
         {
             Symbol = symbol.Root,
@@ -595,24 +618,9 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 
     private static Contract ToIbCrypto(CanonicalSymbol symbol)
     {
-        if (string.IsNullOrEmpty(symbol.Currency))
-        {
-            throw new SymbolTranslationException(
-                "Crypto pair requires a currency (quote) to be set.",
-                symbol.Root);
-        }
-
-        var parts = symbol.Root.Split('.');
-        if (parts.Length != 2)
-        {
-            throw new SymbolTranslationException(
-                $"Invalid crypto root format: '{symbol.Root}'. Expected BASE.QUOTE.",
-                symbol.Root);
-        }
-
         return new Contract
         {
-            Symbol = parts[0],
+            Symbol = symbol.Root.Split('.')[0],
             SecType = "CRYPTO",
             Currency = symbol.Currency,
             Exchange = "PAXOS",
@@ -623,38 +631,51 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
     {
         var symbol = (contract.Symbol ?? string.Empty).Trim();
 
-        // Check for class share format: "BRK B" → "BRK.B" (single trailing token only).
-        var match = ClassSharePattern.Match(symbol);
-        if (match.Success)
+        // Check for US IB exchange first (NYSE, NASDAQ, AMEX) with USD currency.
+        if (UsIbExchangeToMic.TryGetValue(contract.Exchange, out var usMic)
+            && string.Equals(contract.Currency, "USD", StringComparison.OrdinalIgnoreCase))
         {
-            var root = match.Groups["root"].Value + "." + match.Groups["class"].Value;
-            return new CanonicalSymbol(root, AssetClass.Stock, "USD", "XNYS");
+            var root = NormalizeUsStockRoot(symbol);
+            if (!UsStockTickerPattern.IsMatch(root))
+            {
+                throw new SymbolTranslationException(
+                    $"Invalid US stock ticker: '{symbol}'.",
+                    contract.Symbol);
+            }
+
+            return new CanonicalSymbol(root, AssetClass.Stock, "USD", usMic);
         }
 
-        // Look up MIC by IB exchange name (reverse lookup).
-        if (contract.Exchange is not null && IbExchangeToMic.TryGetValue(contract.Exchange, out var mic))
-        {
-            return new CanonicalSymbol(symbol, AssetClass.Stock, null, mic);
-        }
-
+        // Check for SMART + USD → default US stock behavior.
         if (string.Equals(contract.Exchange, "SMART", StringComparison.OrdinalIgnoreCase)
             && string.Equals(contract.Currency, "USD", StringComparison.OrdinalIgnoreCase))
         {
-            if (symbol.Contains(' ', StringComparison.Ordinal))
+            var root = NormalizeUsStockRoot(symbol);
+            if (!UsStockTickerPattern.IsMatch(root))
             {
-                var tokens = symbol.Split(' ');
-                if (tokens.Any(t => t.Length != 1))
-                {
-                    throw new SymbolTranslationException(
-                        $"Ambiguous or unsupported IB stock symbol '{symbol}'. Only single-character class-share spaces (e.g. 'BRK B') are supported.",
-                        contract.Symbol);
-                }
-
-                var canonicalRoot = string.Join(".", tokens);
-                return new CanonicalSymbol(canonicalRoot, AssetClass.Stock, "USD", "XNYS");
+                throw new SymbolTranslationException(
+                    $"Invalid US stock ticker: '{symbol}'.",
+                    contract.Symbol);
             }
 
-            return new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+            return new CanonicalSymbol(root, AssetClass.Stock, "USD", null);
+        }
+
+        // Look up MIC by IB exchange name (reverse lookup from curated table).
+        if (contract.Exchange is not null && IbExchangeToMic.TryGetValue(contract.Exchange, out var mic))
+        {
+            var intlInfo = InternationalEquityTable[mic];
+            try
+            {
+                return new CanonicalSymbol(symbol, AssetClass.Stock, intlInfo.Currency, mic);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new SymbolTranslationException(
+                    $"Cannot map IB stock contract '{symbol}' on exchange '{contract.Exchange}' to a canonical symbol.",
+                    contract.Symbol,
+                    ex);
+            }
         }
 
         throw new SymbolTranslationException(
@@ -662,42 +683,96 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             contract.Symbol);
     }
 
+    /// <summary>
+    /// Normalizes an IB stock symbol to a canonical root by handling class-share
+    /// and multi-token space-separated formats (e.g., "BRK B" → "BRK.B", "A B C" → "A.B.C").
+    /// </summary>
+    /// <param name="symbol">The IB stock symbol to normalize.</param>
+    /// <returns>The canonical root (e.g., "BRK.B", "A.B.C", or uppercased original).</returns>
+    /// <exception cref="SymbolTranslationException">
+    /// Thrown when the symbol contains spaces but has multi-character tokens.
+    /// </exception>
+    private static string NormalizeUsStockRoot(string symbol)
+    {
+        // Check for class share format: "BRK B" → "BRK.B" (single trailing token only).
+        var match = ClassSharePattern.Match(symbol);
+        if (match.Success)
+        {
+            return match.Groups["root"].Value + "." + match.Groups["class"].Value;
+        }
+
+        // Handle multi-token space-separated symbols (e.g., "A B C" → "A.B.C").
+        if (symbol.Contains(' ', StringComparison.Ordinal))
+        {
+            var tokens = symbol.Split(' ');
+            if (tokens.Any(t => t.Length != 1))
+            {
+                throw new SymbolTranslationException(
+                    $"Ambiguous or unsupported IB stock symbol '{symbol}'. Only single-character class-share spaces (e.g. 'BRK B') are supported.",
+                    symbol);
+            }
+
+            return string.Join(".", tokens);
+        }
+
+        return symbol.ToUpperInvariant();
+    }
+
     private static CanonicalSymbol FromIbIndex(Contract contract)
     {
         var symbol = contract.Symbol ?? string.Empty;
 
-        if (!IndexTable.TryGetValue(symbol, out _))
+        if (!IndexTable.TryGetValue(symbol, out var indexInfo))
         {
             throw new SymbolTranslationException(
                 $"Cannot map IB index '{symbol}' to a canonical symbol.",
                 contract.Symbol);
         }
 
-        return new CanonicalSymbol(symbol, AssetClass.Index, "USD", "XNYS");
+        // Validate the IB exchange matches the table's exchange or is "SMART" (both acceptable).
+        if (contract.Exchange is not null
+            && !string.Equals(contract.Exchange, indexInfo.IbExchange, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(contract.Exchange, "SMART", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SymbolTranslationException(
+                $"Cannot map IB index '{symbol}' on exchange '{contract.Exchange}'. Expected '{indexInfo.IbExchange}' or 'SMART'.",
+                contract.Symbol);
+        }
+
+        return new CanonicalSymbol(symbol, AssetClass.Index, "USD", null);
     }
 
     private static CanonicalSymbol FromIbOption(Contract contract)
     {
         var symbol = contract.Symbol ?? string.Empty;
-        var right = contract.Right switch
+        var rightChar = (contract.Right ?? string.Empty).ToUpperInvariant();
+        var right = rightChar switch
         {
-            "C" => Models.OptionRight.Call,
-            "P" => Models.OptionRight.Put,
+            "C" => OptionRight.Call,
+            "P" => OptionRight.Put,
             _ => throw new SymbolTranslationException(
                 $"Cannot map IB option right '{contract.Right}' to a canonical symbol.",
                 contract.Symbol),
         };
+
+        if (string.IsNullOrWhiteSpace(contract.LastTradeDateOrContractMonth))
+        {
+            throw new SymbolTranslationException(
+                $"IB option contract is missing expiration date.",
+                contract.Symbol);
+        }
 
         DateOnly expiration;
         try
         {
             expiration = DateOnly.ParseExact(contract.LastTradeDateOrContractMonth, "yyyyMMdd", CultureInfo.InvariantCulture);
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
             throw new SymbolTranslationException(
                 $"Cannot parse IB option expiration '{contract.LastTradeDateOrContractMonth}' for symbol '{symbol}'.",
-                contract.Symbol);
+                contract.Symbol,
+                ex);
         }
 
         var strikeValue = contract.Strike;
@@ -729,17 +804,33 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             expiration,
             strikeDecimal,
             right,
-            contract.Multiplier);
+            string.IsNullOrWhiteSpace(contract.Multiplier) ? null : contract.Multiplier);
     }
 
     private static CanonicalSymbol FromIbFuture(Contract contract)
     {
         var symbol = contract.Symbol ?? string.Empty;
 
-        if (!FuturesTable.TryGetValue(symbol, out _))
+        if (!FuturesTable.TryGetValue(symbol, out var futureInfo))
         {
             throw new SymbolTranslationException(
                 $"Cannot map IB future '{symbol}' to a canonical symbol.",
+                contract.Symbol);
+        }
+
+        // Validate the IB exchange matches the mapped exchange.
+        if (contract.Exchange is not null
+            && !string.Equals(contract.Exchange, futureInfo.IbExchange, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SymbolTranslationException(
+                $"Cannot map IB future '{symbol}' on exchange '{contract.Exchange}'. Expected '{futureInfo.IbExchange}'.",
+                contract.Symbol);
+        }
+
+        if (string.IsNullOrWhiteSpace(contract.LastTradeDateOrContractMonth))
+        {
+            throw new SymbolTranslationException(
+                $"IB future contract is missing expiration date.",
                 contract.Symbol);
         }
 
@@ -748,24 +839,25 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         {
             expiration = DateOnly.ParseExact(contract.LastTradeDateOrContractMonth, "yyyyMMdd", CultureInfo.InvariantCulture);
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
             throw new SymbolTranslationException(
                 $"Cannot parse IB future expiration '{contract.LastTradeDateOrContractMonth}' for symbol '{symbol}'.",
-                contract.Symbol);
+                contract.Symbol,
+                ex);
         }
 
         return new CanonicalSymbol(
             symbol,
             AssetClass.Future,
-            contract.Currency,
-            "XNYS",
+            string.IsNullOrWhiteSpace(contract.Currency) ? "USD" : contract.Currency,
+            null,
             expiration);
     }
 
     private static CanonicalSymbol FromIbForex(Contract contract)
     {
-        var symbol = contract.Symbol ?? string.Empty;
+        var symbol = (contract.Symbol ?? string.Empty).Trim();
 
         if (!string.Equals(contract.SecType, "CASH", StringComparison.OrdinalIgnoreCase))
         {
@@ -774,33 +866,150 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 contract.Symbol);
         }
 
-        var parts = symbol.Split('.');
-        if (parts.Length != 2)
+        // Validate currency: must be non-null, non-whitespace, exactly 3 ASCII letters.
+        var currency = contract.Currency;
+        if (string.IsNullOrWhiteSpace(currency) || currency.Length != 3 || !currency.All(char.IsAsciiLetter))
         {
             throw new SymbolTranslationException(
-                $"Invalid forex IB symbol format: '{symbol}'. Expected BASE.QUOTE.",
+                $"Invalid forex currency '{contract.Currency}'. Must be exactly 3 ASCII letters.",
+                contract.Symbol);
+        }
+
+        currency = currency.ToUpperInvariant();
+
+        // Normalize symbol: handle cases where Symbol contains BASE.QUOTE, BASE-QUOTE, or just BASE.
+        // Replace dashes with dots for uniform parsing.
+        var normalizedSymbol = symbol.Replace('-', '.');
+        var segments = normalizedSymbol.Split('.');
+
+        if (segments.Length == 1)
+        {
+            // Bare IB base symbol (e.g., "EUR" for forex, "BTC" for crypto).
+            var bareBasePart = symbol.ToUpperInvariant();
+            var bareRoot = bareBasePart + "." + currency;
+
+            if (!ForexCryptoRootPattern.IsMatch(bareRoot))
+            {
+                throw new SymbolTranslationException(
+                    $"Invalid forex root '{bareRoot}'. Expected BASE.QUOTE format.",
+                    contract.Symbol);
+            }
+
+            return new CanonicalSymbol(
+                bareRoot,
+                AssetClass.Forex,
+                currency,
+                null);
+        }
+
+        // Must have exactly 2 segments, both non-empty.
+        if (segments.Length != 2 || string.IsNullOrEmpty(segments[0]) || string.IsNullOrEmpty(segments[1]))
+        {
+            throw new SymbolTranslationException(
+                $"Invalid forex symbol '{symbol}'. Expected exactly two dot-separated segments (BASE.QUOTE).",
+                contract.Symbol);
+        }
+
+        // Segment 1 (quote) must match contract.Currency (case-insensitive), and be 3 ASCII letters.
+        if (!string.Equals(segments[1], currency, StringComparison.OrdinalIgnoreCase)
+            || segments[1].Length != 3
+            || !segments[1].All(char.IsAsciiLetter))
+        {
+            throw new SymbolTranslationException(
+                $"Forex embedded quote '{segments[1]}' does not match contract currency '{currency}'.",
+                contract.Symbol);
+        }
+
+        var basePart = segments[0].ToUpperInvariant();
+        var root = basePart + "." + currency;
+
+        // Validate the root matches BASE.QUOTE pattern.
+        if (!ForexCryptoRootPattern.IsMatch(root))
+        {
+            throw new SymbolTranslationException(
+                $"Invalid forex root '{root}'. Expected BASE.QUOTE format.",
                 contract.Symbol);
         }
 
         return new CanonicalSymbol(
-            symbol,
+            root,
             AssetClass.Forex,
-            contract.Currency,
+            currency,
             null);
     }
 
     private static CanonicalSymbol FromIbCrypto(Contract contract)
     {
-        var symbol = contract.Symbol ?? string.Empty;
+        var symbol = (contract.Symbol ?? string.Empty).Trim();
 
-        var parts = symbol.Split('.');
-        var baseCurrency = parts[0];
-        var quoteCurrency = contract.Currency ?? string.Empty;
+        // Validate currency: must be non-null, non-whitespace, exactly 3 ASCII letters.
+        var currency = contract.Currency;
+        if (string.IsNullOrWhiteSpace(currency) || currency.Length != 3 || !currency.All(char.IsAsciiLetter))
+        {
+            throw new SymbolTranslationException(
+                $"Invalid crypto currency '{contract.Currency}'. Must be exactly 3 ASCII letters.",
+                contract.Symbol);
+        }
+
+        currency = currency.ToUpperInvariant();
+
+        // Normalize symbol: handle cases where Symbol contains BASE.QUOTE, BASE-QUOTE, or just BASE.
+        var normalizedSymbol = symbol.Replace('-', '.');
+        var segments = normalizedSymbol.Split('.');
+
+        if (segments.Length == 1)
+        {
+            // Bare IB base symbol (e.g., "BTC" for crypto).
+            var bareBasePart = symbol.ToUpperInvariant();
+            var bareRoot = bareBasePart + "." + currency;
+
+            if (!ForexCryptoRootPattern.IsMatch(bareRoot))
+            {
+                throw new SymbolTranslationException(
+                    $"Invalid crypto root '{bareRoot}'. Expected BASE.QUOTE format.",
+                    contract.Symbol);
+            }
+
+            return new CanonicalSymbol(
+                bareRoot,
+                AssetClass.Crypto,
+                currency,
+                null);
+        }
+
+        // Must have exactly 2 segments, both non-empty.
+        if (segments.Length != 2 || string.IsNullOrEmpty(segments[0]) || string.IsNullOrEmpty(segments[1]))
+        {
+            throw new SymbolTranslationException(
+                $"Invalid crypto symbol '{symbol}'. Expected exactly two dot-separated segments (BASE.QUOTE).",
+                contract.Symbol);
+        }
+
+        // Segment 1 (quote) must match contract.Currency (case-insensitive), and be 3 ASCII letters.
+        if (!string.Equals(segments[1], currency, StringComparison.OrdinalIgnoreCase)
+            || segments[1].Length != 3
+            || !segments[1].All(char.IsAsciiLetter))
+        {
+            throw new SymbolTranslationException(
+                $"Crypto embedded quote '{segments[1]}' does not match contract currency '{currency}'.",
+                contract.Symbol);
+        }
+
+        var basePart = segments[0].ToUpperInvariant();
+        var root = basePart + "." + currency;
+
+        // Validate the root matches BASE.QUOTE pattern.
+        if (!ForexCryptoRootPattern.IsMatch(root))
+        {
+            throw new SymbolTranslationException(
+                $"Invalid crypto root '{root}'. Expected BASE.QUOTE format.",
+                contract.Symbol);
+        }
 
         return new CanonicalSymbol(
-            baseCurrency + "." + quoteCurrency,
+            root,
             AssetClass.Crypto,
-            quoteCurrency,
+            currency,
             null);
     }
 }

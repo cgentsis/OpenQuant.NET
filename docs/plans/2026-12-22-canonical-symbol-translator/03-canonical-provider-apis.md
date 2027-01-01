@@ -8,11 +8,11 @@ Expose `CanonicalSymbol` overloads on both market-data providers via `ICanonical
 
 - `src/OpenQuant.NET/ICanonicalMarketDataProvider.cs` defines `ICanonicalMarketDataProvider : IMarketDataProvider` with the three `CanonicalSymbol` overloads specified in `index.md`.
 - `YahooFinanceProvider` implements `ICanonicalMarketDataProvider`:
-  - Constructor `YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, ISymbolTranslator? translator = null)` (existing call sites compile unchanged).
+  - Constructor `YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, RetryOptions? retryOptions = null, ISymbolTranslator? translator = null)` (existing call sites compile unchanged; `RetryOptions` is `public sealed record` in `OpenQuant.Infrastructure`).
   - Canonical overloads translate via `_translator.ToYahooSymbol` and delegate to the existing string methods.
   - Existing string methods keep their exact current behavior (no translation).
 - `TwsHistoricalDataProvider` implements `ICanonicalMarketDataProvider`:
-  - Constructor `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null)`.
+  - Constructor `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null, IIbContractResolver? contractResolver = null)`.
   - Canonical `GetHistoricalCandlesAsync` calls `_client.GetHistoricalCandlesAsync(_connectionInfo, _translator.ToIbContract(symbol), from, to, cancellationToken)`.
   - Canonical `GetCandlesAsync` and `GetLatestCandleAsync` reuse the same calendar-day buffer (1.3x + 5) and 2-hour lookback logic as the string versions, without duplicating logic (extract a private helper taking a range-fetch delegate).
   - Existing string methods and `BuildContract` remain unchanged.

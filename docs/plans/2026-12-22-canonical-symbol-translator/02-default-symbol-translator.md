@@ -13,9 +13,9 @@ Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` w
   - Curated MIC table (9 entries) for international equities, both directions.
   - Index table (5 entries), both directions.
   - Generic FX `<BASE>.<QUOTE>` and crypto `<BASE>.<QUOTE>` rules, both directions.
-  - Options -> IB `Contract` (expiry `yyyyMMdd`, right `C`/`P`, multiplier `"100"`); Yahoo throws `SymbolTranslationException`.
+  - Options -> IB `Contract` (expiry `yyyyMMdd`, right `C`/`P`, default multiplier `"100"` when `Multiplier` is null; custom `Multiplier` supported); Yahoo throws `SymbolTranslationException`.
   - Futures -> IB `Contract` (mapped exchange, expiry `yyyyMMdd`) and Yahoo `...=F` for curated roots (`ES`, `NQ`, `YM`, `CL`, `GC`); unmapped throws.
-- Unsupported, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol`. No silent fallback or guessing.
+- Unsupported, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol`. Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException` with `Symbol` set.
 - Round-trip tests pass for supported cases in both directions.
 - Null arguments to public methods throw `ArgumentNullException`.
 - All public types and members have XML documentation; build has 0 warnings, 0 errors.
