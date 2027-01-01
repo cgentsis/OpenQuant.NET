@@ -176,39 +176,39 @@ public sealed class YahooFinanceProvider : ICanonicalMarketDataProvider, IOption
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
-        CanonicalSymbol symbol,
+        CanonicalInstrument instrument,
         DateTimeOffset from,
         DateTimeOffset to,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentNullException.ThrowIfNull(instrument);
 
-        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        var yahooSymbol = _translator.ToYahooSymbol(instrument);
         return await GetHistoricalCandlesAsync(yahooSymbol, from, to, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<Candle>> GetCandlesAsync(
-        CanonicalSymbol symbol,
+        CanonicalInstrument instrument,
         DateTimeOffset asOf,
         int count,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentNullException.ThrowIfNull(instrument);
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
 
-        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        var yahooSymbol = _translator.ToYahooSymbol(instrument);
         return await GetCandlesAsync(yahooSymbol, asOf, count, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
     public async Task<Candle?> GetLatestCandleAsync(
-        CanonicalSymbol symbol,
+        CanonicalInstrument instrument,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentNullException.ThrowIfNull(instrument);
 
-        var yahooSymbol = _translator.ToYahooSymbol(symbol);
+        var yahooSymbol = _translator.ToYahooSymbol(instrument);
         return await GetLatestCandleAsync(yahooSymbol, cancellationToken).ConfigureAwait(false);
     }
 

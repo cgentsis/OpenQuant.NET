@@ -22,7 +22,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
     private static readonly TimeSpan MaximumExecutionAge = TimeSpan.FromDays(5 * 365);
 
     /// <summary>Common canonical symbol used by all historical data tests.</summary>
-    private static readonly CanonicalSymbol AaplCanonicalSymbol = new("AAPL", AssetClass.Stock, "USD", "XNYS");
+    private static readonly CanonicalInstrument AaplCanonicalInstrument = new("AAPL", AssetClass.Stock, "USD", "XNYS");
 
     /// <summary>
     /// Fixed past window for multi-asset IB tests. January 2025 had full trading coverage.
@@ -34,12 +34,12 @@ public sealed class InteractiveBrokersLiveIntegrationTests
     /// <summary>
     /// Canonical symbol for Berkshire Hathaway Class B shares (confirmed available on TWS).
     /// </summary>
-    private static readonly CanonicalSymbol BrkCanonicalSymbol = new("BRK.B", AssetClass.Stock, "USD", "XNYS");
+    private static readonly CanonicalInstrument BrkCanonicalInstrument = new("BRK.B", AssetClass.Stock, "USD", "XNYS");
 
     /// <summary>
     /// Canonical symbol for S&amp;P 500 Index (confirmed available on TWS).
     /// </summary>
-    private static readonly CanonicalSymbol SpxCanonicalSymbol = new("SPX", AssetClass.Index, "USD", "XNYS");
+    private static readonly CanonicalInstrument SpxCanonicalInstrument = new("SPX", AssetClass.Index, "USD", "XNYS");
 
     private readonly IbIntegrationFixture _fixture;
 
@@ -249,7 +249,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            AaplCanonicalSymbol,
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -288,7 +288,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         {
             var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
             IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-                AaplCanonicalSymbol,
+                AaplCanonicalInstrument,
                 from,
                 to,
                 timeout.Token);
@@ -324,7 +324,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         {
             var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
             IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-                AaplCanonicalSymbol,
+                AaplCanonicalInstrument,
                 narrowFrom,
                 narrowTo,
                 timeout.Token);
@@ -347,7 +347,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         // Use a clearly invalid ticker — TWS may return an empty data set, garbage data,
         // or an error. All are acceptable behaviors for an unknown symbol.
-        var unavailableSymbol = new CanonicalSymbol("ZZZNOTREAL12345", AssetClass.Stock, "USD", "XNYS");
+        var unavailableSymbol = new CanonicalInstrument("ZZZNOTREAL12345", AssetClass.Stock, "USD", "XNYS");
 
         DateTimeOffset to = DateTimeOffset.UtcNow;
         DateTimeOffset from = to.AddDays(-30);
@@ -394,7 +394,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => provider.GetHistoricalCandlesAsync(
-                AaplCanonicalSymbol,
+                AaplCanonicalInstrument,
                 DateTimeOffset.UtcNow.AddDays(-30),
                 DateTimeOffset.UtcNow,
                 cts.Token));
@@ -418,7 +418,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            AaplCanonicalSymbol,
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -450,13 +450,13 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
         IReadOnlyList<Candle> first = await provider.GetHistoricalCandlesAsync(
-            AaplCanonicalSymbol,
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
 
         IReadOnlyList<Candle> second = await provider.GetHistoricalCandlesAsync(
-            AaplCanonicalSymbol,
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -501,7 +501,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
         DateTimeOffset from = to.AddDays(-7);
 
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            AaplCanonicalSymbol,
+            AaplCanonicalInstrument,
             from,
             to,
             timeout.Token);
@@ -533,7 +533,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            BrkCanonicalSymbol,
+            BrkCanonicalInstrument,
             IbFixedFrom,
             IbFixedTo,
             timeout.Token);
@@ -565,7 +565,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
 
         var provider = new TwsHistoricalDataProvider(_fixture.Client, _fixture.Config.ToConnectionInfo());
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            SpxCanonicalSymbol,
+            SpxCanonicalInstrument,
             IbFixedFrom,
             IbFixedTo,
             timeout.Token);
@@ -601,7 +601,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
             contractResolver: _fixture.Client);
 
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            BrkCanonicalSymbol,
+            BrkCanonicalInstrument,
             IbFixedFrom,
             IbFixedTo,
             timeout.Token);
@@ -636,7 +636,7 @@ public sealed class InteractiveBrokersLiveIntegrationTests
             contractResolver: _fixture.Client);
 
         IReadOnlyList<Candle> candles = await provider.GetHistoricalCandlesAsync(
-            SpxCanonicalSymbol,
+            SpxCanonicalInstrument,
             IbFixedFrom,
             IbFixedTo,
             timeout.Token);

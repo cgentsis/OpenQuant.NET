@@ -30,7 +30,7 @@ clean under these analyzers.
 | Interface | Implemented by | Contract |
 | --- | --- | --- |
 | `IMarketDataProvider` | `YahooFinanceProvider`, `TwsHistoricalDataProvider` | Historical candles, latest candle (provider-native `string symbol`). |
-| `ICanonicalMarketDataProvider` *(new, 2026-12-22 plan)* | `YahooFinanceProvider`, `TwsHistoricalDataProvider` | `IMarketDataProvider` plus `CanonicalSymbol` overloads of the three candle methods; provider-neutral symbol resolution via an injected `ISymbolTranslator`. |
+| `ICanonicalMarketDataProvider` *(new, 2026-12-22 plan)* | `YahooFinanceProvider`, `TwsHistoricalDataProvider` | `IMarketDataProvider` plus `CanonicalInstrument` overloads of the three candle methods; provider-neutral symbol resolution via an injected `ISymbolTranslator`. |
 | `IPortfolioProvider` | `InteractiveBrokersProvider` | Account summary, holdings, open orders, trades, margin. |
 | `IOptionsProvider` *(new, 2026-12-27 plan)* | `YahooFinanceProvider`, `InteractiveBrokersProvider` | One-shot option premium snapshot: `Task<IReadOnlyList<OptionQuote>> GetOptionPricesAsync(string symbol, OptionScope? scope = null, CancellationToken ct = default)`. |
 
@@ -67,10 +67,8 @@ New (2026-12-27 plan):
 
 New (2026-12-22 plan):
 
-- `CanonicalSymbol` — immutable, validated record: `Root`, `AssetClass`, `Currency`,
-  `ExchangeMic` (ISO 10383), and derivative fields (`Expiration`, `Strike`,
-  `Right`, `Multiplier`). Class shares use `.` in the canonical root (`BRK.B`).
-  `Right` is `OpenQuant.Models.OptionRight`.
+- `CanonicalSymbol` — ticker/listing identity: immutable, validated record with `Root` (uppercased), optional `Currency` (3 ASCII letters), and optional `ExchangeMic` (ISO 10383, 4 chars). Never carries asset class or derivative fields.
+- `CanonicalInstrument` — composes a `CanonicalSymbol` with an `AssetClass` and optional contract terms (`Expiration`, `Strike`, `Right`, `Multiplier`). All provider-facing APIs accept `CanonicalInstrument`.
 - `AssetClass` — `Stock`, `Option`, `Future`, `Forex`, `Crypto`, `Index`.
 - `ISymbolTranslator` / `IYahooSymbolTranslator` / `IIbContractTranslator` —
   conversion to/from provider-specific representations. `DefaultSymbolTranslator`
@@ -80,9 +78,7 @@ New (2026-12-22 plan):
 
 ## Canonical symbol layer
 
-The `OpenQuant.Symbols` layer introduces a provider-neutral `CanonicalSymbol` value
-type and stateless translation rules so the same logical instrument can be addressed
-consistently across Yahoo Finance and Interactive Brokers.
+The `OpenQuant.Symbols` layer introduces two types — `CanonicalSymbol` (ticker/listing identity) and `CanonicalInstrument` (composed with asset class and contract terms) — plus stateless translation rules so the same logical instrument can be addressed consistently across Yahoo Finance and Interactive Brokers.
 
 - **Legacy string overloads are pass-through.** `IMarketDataProvider` is unchanged and
   provider-native `string` behavior is preserved: `YahooFinanceProvider` uses
@@ -91,7 +87,7 @@ consistently across Yahoo Finance and Interactive Brokers.
   `new Contract { Symbol = symbol, SecType = "STK", Currency = "USD", Exchange = "SMART" }`.
   Callers of these overloads still supply provider-specific tickers (for example
   `BRK-B` on Yahoo vs `BRK B` on IB).
-- **`ICanonicalMarketDataProvider : IMarketDataProvider`** adds `CanonicalSymbol`
+- **`ICanonicalMarketDataProvider : IMarketDataProvider`** adds `CanonicalInstrument`
   overloads of the three candle methods. Both providers implement it with an optional
   injected `ISymbolTranslator` (defaulting to `DefaultSymbolTranslator.Instance`).
 - **Authoritative IB conId resolution.** `IIbContractResolver` (implemented by
@@ -120,15 +116,15 @@ consistently across Yahoo Finance and Interactive Brokers.
 
 ### Known limitation
 
-IB round-trip loses exchange-MIC fidelity for US stocks routed via `SMART`: a canonical US stock with
-`ExchangeMic` `XNAS`/`ARCX`/`XNYS` translates to IB as `SMART/USD`, and `FromIbContract` maps
-`SMART/USD` back to `ExchangeMic = null` (home/default listing), so the explicit MIC is lost on round-trip.
+`CanonicalInstrument.Symbol.ExchangeMic` carries the MIC on the ticker symbol. IB round-trip loses exchange-MIC fidelity for US stocks routed via `SMART`: a canonical US stock with
+`Symbol.ExchangeMic` `XNAS`/`ARCX`/`XNYS` translates to IB as `SMART/USD`, and `FromIbContract` maps
+`SMART/USD` back to `Symbol.ExchangeMic = null` (home/default listing), so the explicit MIC is lost on round-trip.
 Explicit exchange names (`NYSE` → `XNYS`, `NASDAQ` → `XNAS`, `AMEX` → `ARCX`) and curated international
 exchanges do map back to their MIC.
 
-`FromYahooSymbol` returns `ExchangeMic = null` for US stocks, class shares, indices, futures, FX, and crypto,
+`FromYahooSymbol` returns `Symbol.ExchangeMic = null` for US stocks, class shares, indices, futures, FX, and crypto,
 but returns the curated MIC (e.g. `XETR` for `.DE` suffix) for international equities.
-Any `ExchangeMic` set on the canonical symbol is lost on round-trip through Yahoo for non-international equities.
+Any `Symbol.ExchangeMic` set on the canonical instrument is lost on round-trip through Yahoo for non-international equities.
 Documented in the README as a known limitation.
 
 ## Dependency direction
@@ -186,7 +182,7 @@ New (2026-12-27 plan):
 New (2026-12-22 plan):
 
 - `YahooFinanceProvider` implements `ICanonicalMarketDataProvider`. The
-  `CanonicalSymbol` overloads translate via the injected `ISymbolTranslator`
+  `CanonicalInstrument` overloads translate via the injected `ISymbolTranslator`
   (default `DefaultSymbolTranslator.Instance`) to a Yahoo ticker, then delegate to
   the existing string-based path.
 
@@ -353,8 +349,8 @@ re-verified after the council ordering fix.
     opt-in integration tests `IbOptionsIntegrationTests` and
     `YahooOptionsIntegrationTests`.
   - New canonical symbol feature: `CanonicalSymbolTests` and
-    `DefaultSymbolTranslatorTests` (offline, deterministic; all asset classes and
-    edge cases), plus legacy string-overload coverage in the provider test suites
+    `CanonicalInstrumentTests` (model validation), `DefaultSymbolTranslatorTests` (offline, deterministic; all asset classes and
+    edge cases, including `.Symbol` ticker extraction), plus legacy string-overload coverage in the provider test suites
     and `EWrapperImplTests` / `InteractiveBrokersClientTests` for the
     `ResolveContractAsync` state machine.
 - **Opt-in integration tests**:
@@ -371,9 +367,8 @@ re-verified after the council ordering fix.
 
 ## Change history
 
-- **2026-12-22** — Canonical symbol layer: provider-neutral `CanonicalSymbol`
-  value type, `DefaultSymbolTranslator` (offline Yahoo/IB translation),
-  `ICanonicalMarketDataProvider` with canonical overloads on both providers,
+- **2026-12-22** — Canonical symbol layer: two-type model (`CanonicalSymbol` for ticker/listing identity, `CanonicalInstrument` composing a symbol with asset class and contract terms), `DefaultSymbolTranslator` (offline Yahoo/IB translation),
+  `ICanonicalMarketDataProvider` with `CanonicalInstrument` overloads on both providers,
   authoritative IB conId resolution (`IIbContractResolver` /
   `InteractiveBrokersClient.ResolveContractAsync`), and `SymbolTranslationException`.
   See `docs/plans/2026-12-22-canonical-symbol-translator/`.

@@ -7,12 +7,15 @@ Confirm the complete canonical symbol layer builds cleanly, passes all unit test
 ## Acceptance criteria
 
 - `dotnet build -c Debug`: 0 warnings, 0 errors.
-- `dotnet test -c Debug --filter "Category!=Integration"`: all existing 276 tests plus new translator/model/provider tests pass.
+- `dotnet test -c Debug --filter "Category!=Integration"`: all non-integration tests pass with 0 failures (888 prior baseline; net new model and equality/extraction tests added by the symbol/instrument split).
 - `git diff --check`: clean.
 - `node C:\Src\Personal\OpenCodeToolKit\skills\review-gate\run.js --type code`: `scripted_verdict: pass`; review report `docs/reviews/code.md` (git-ignored) present and consistent.
 - No stubs, placeholders, `TODO`, or empty method bodies in new code.
 - README snippets match actual API; `ARCHITECTURE.md` accurate.
 - Working tree changes limited to the planned files.
+- Grep gates:
+  - No `new CanonicalSymbol(` containing `AssetClass`, `strike`, or `expiration` in README, ARCHITECTURE.md, or docs/plans.
+  - No `former CanonicalSymbol`, `port mechanically`, or `CS0122` in any `src/` file.
 
 ## Files/areas to change
 

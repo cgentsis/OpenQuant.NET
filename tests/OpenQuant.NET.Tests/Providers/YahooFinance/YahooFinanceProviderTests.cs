@@ -241,9 +241,9 @@ public class YahooFinanceProviderTests
         (var client, var handler) = CreateMockClient(ValidChartJson);
         var provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol("BRK.B", AssetClass.Stock, "USD", "XNYS");
+        var instrument = new CanonicalInstrument("BRK.B", AssetClass.Stock, "USD", "XNYS");
         var candles = await provider.GetHistoricalCandlesAsync(
-            canonicalSymbol,
+            instrument,
             DateTimeOffset.UnixEpoch,
             DateTimeOffset.UtcNow);
 
@@ -262,9 +262,9 @@ public class YahooFinanceProviderTests
         (var client, var handler) = CreateMockClient(ValidChartJson);
         var provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
         await provider.GetCandlesAsync(
-            canonicalSymbol,
+            instrument,
             DateTimeOffset.UtcNow,
             10);
 
@@ -278,8 +278,8 @@ public class YahooFinanceProviderTests
         (var client, var handler) = CreateMockClient(ValidChartJson);
         var provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol("MSFT", AssetClass.Stock, "USD", "XNYS");
-        await provider.GetLatestCandleAsync(canonicalSymbol);
+        var instrument = new CanonicalInstrument("MSFT", AssetClass.Stock, "USD", "XNYS");
+        await provider.GetLatestCandleAsync(instrument);
 
         Assert.NotNull(handler.CapturedRequestUri);
         Assert.Contains("MSFT", handler.CapturedRequestUri);
@@ -292,7 +292,7 @@ public class YahooFinanceProviderTests
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
-            provider.GetHistoricalCandlesAsync((CanonicalSymbol)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+            provider.GetHistoricalCandlesAsync((CanonicalInstrument)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
     }
 
     [Fact]
@@ -302,7 +302,7 @@ public class YahooFinanceProviderTests
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
-            provider.GetCandlesAsync((CanonicalSymbol)null!, DateTimeOffset.UtcNow, 10));
+            provider.GetCandlesAsync((CanonicalInstrument)null!, DateTimeOffset.UtcNow, 10));
     }
 
     [Fact]
@@ -312,7 +312,7 @@ public class YahooFinanceProviderTests
         var provider = new YahooFinanceProvider(client);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
-            provider.GetLatestCandleAsync((CanonicalSymbol)null!));
+            provider.GetLatestCandleAsync((CanonicalInstrument)null!));
     }
 
     [Fact]
@@ -323,9 +323,9 @@ public class YahooFinanceProviderTests
         var customTranslator = new FakeCustomSymbolTranslator();
         var provider = new YahooFinanceProvider(client, translator: customTranslator);
 
-        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
         await provider.GetHistoricalCandlesAsync(
-            canonicalSymbol,
+            instrument,
             DateTimeOffset.UnixEpoch,
             DateTimeOffset.UtcNow);
 
@@ -339,9 +339,9 @@ public class YahooFinanceProviderTests
         using var client = new HttpClient();
         var provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 0));
+            provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 0));
     }
 
     [Fact]
@@ -1078,9 +1078,9 @@ public class YahooFinanceProviderTests
         (client, handler) = CreateMockClient(ValidChartJson);
         provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
         await provider.GetHistoricalCandlesAsync(
-            canonicalSymbol,
+            instrument,
             DateTimeOffset.UnixEpoch,
             DateTimeOffset.UtcNow);
         var canonicalUri = handler.CapturedRequestUri;
@@ -1104,9 +1104,9 @@ public class YahooFinanceProviderTests
         (client, handler) = CreateMockClient(ValidChartJson);
         provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
         await provider.GetHistoricalCandlesAsync(
-            canonicalSymbol,
+            instrument,
             DateTimeOffset.UnixEpoch,
             DateTimeOffset.UtcNow);
         var canonicalUri = handler.CapturedRequestUri;
@@ -1220,8 +1220,8 @@ public class YahooFinanceProviderTests
         (client, handler) = CreateMockClient(ValidChartJson);
         provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
-        await provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 10);
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 10);
         var canonicalUri = handler.CapturedRequestUri;
 
         Assert.Equal(stringUri, canonicalUri);
@@ -1240,8 +1240,8 @@ public class YahooFinanceProviderTests
         (client, handler) = CreateMockClient(ValidChartJson);
         provider = new YahooFinanceProvider(client);
 
-        var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
-        await provider.GetLatestCandleAsync(canonicalSymbol);
+        var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+        await provider.GetLatestCandleAsync(instrument);
         var canonicalUri = handler.CapturedRequestUri;
 
         Assert.Equal(stringUri, canonicalUri);
@@ -1454,15 +1454,15 @@ public class YahooFinanceProviderTests
     /// </summary>
     private sealed class FakeCustomSymbolTranslator : ISymbolTranslator
     {
-        public CanonicalSymbol FromIbContract(IBApi.Contract contract) =>
+        public CanonicalInstrument FromIbContract(IBApi.Contract contract) =>
             DefaultSymbolTranslator.Instance.FromIbContract(contract);
 
-        public CanonicalSymbol FromYahooSymbol(string symbol) =>
+        public CanonicalInstrument FromYahooSymbol(string symbol) =>
             DefaultSymbolTranslator.Instance.FromYahooSymbol(symbol);
 
-        public IBApi.Contract ToIbContract(CanonicalSymbol symbol) =>
-            DefaultSymbolTranslator.Instance.ToIbContract(symbol);
+        public IBApi.Contract ToIbContract(CanonicalInstrument instrument) =>
+            DefaultSymbolTranslator.Instance.ToIbContract(instrument);
 
-        public string ToYahooSymbol(CanonicalSymbol symbol) => "AAPL-FOR-TEST";
+        public string ToYahooSymbol(CanonicalInstrument instrument) => "AAPL-FOR-TEST";
     }
 }

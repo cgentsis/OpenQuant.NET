@@ -7,7 +7,7 @@ namespace OpenQuant.Symbols;
 
 /// <summary>
 /// Default implementation of <see cref="ISymbolTranslator"/> that provides deterministic,
-/// offline translation between <see cref="CanonicalSymbol"/> values and Yahoo Finance tickers
+/// offline translation between <see cref="CanonicalInstrument"/> values and Yahoo Finance tickers
 /// and Interactive Brokers <see cref="Contract"/> objects.
 /// </summary>
 public sealed class DefaultSymbolTranslator : ISymbolTranslator
@@ -126,38 +126,32 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
     public static DefaultSymbolTranslator Instance { get; } = new();
 
     /// <inheritdoc />
-    public string ToYahooSymbol(CanonicalSymbol symbol)
+    public string ToYahooSymbol(CanonicalInstrument instrument)
     {
-        if (symbol is null)
-        {
-            throw new ArgumentNullException(nameof(symbol));
-        }
+        ArgumentNullException.ThrowIfNull(instrument);
 
-        var result = symbol.AssetClass switch
+        var result = instrument.AssetClass switch
         {
-            AssetClass.Stock => ToYahooStock(symbol),
-            AssetClass.Index => ToYahooIndex(symbol),
+            AssetClass.Stock => ToYahooStock(instrument),
+            AssetClass.Index => ToYahooIndex(instrument),
             AssetClass.Option => throw new SymbolTranslationException(
                 "Yahoo Finance does not support option-chain history via its chart API.",
-                symbol.Root),
-            AssetClass.Future => ToYahooFuture(symbol),
-            AssetClass.Forex => ToYahooForex(symbol),
-            AssetClass.Crypto => ToYahooCrypto(symbol),
+                instrument.Root),
+            AssetClass.Future => ToYahooFuture(instrument),
+            AssetClass.Forex => ToYahooForex(instrument),
+            AssetClass.Crypto => ToYahooCrypto(instrument),
             _ => throw new SymbolTranslationException(
-                $"Unsupported asset class: {symbol.AssetClass}.",
-                symbol.Root),
+                $"Unsupported asset class: {instrument.AssetClass}.",
+                instrument.Root),
         };
 
         return result;
     }
 
     /// <inheritdoc />
-    public CanonicalSymbol FromYahooSymbol(string symbol)
+    public CanonicalInstrument FromYahooSymbol(string symbol)
     {
-        if (symbol is null)
-        {
-            throw new ArgumentNullException(nameof(symbol));
-        }
+        ArgumentNullException.ThrowIfNull(symbol);
 
         // Forex tickers end with '=X' (format: XXXXXX=X, exactly 8 characters).
         // Must also validate that the base quote is at least 6 characters
@@ -237,7 +231,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 {
                     var root = symbol[..dotIndex];
                     var intlInfo = InternationalEquityTable[mic];
-                    return new CanonicalSymbol(root, AssetClass.Stock, intlInfo.Currency, mic);
+                    return new CanonicalInstrument(root, AssetClass.Stock, intlInfo.Currency, mic);
                 }
 
                 throw new SymbolTranslationException(
@@ -279,7 +273,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             if (quote.Length == 1 && char.IsAsciiLetterUpper(quote[0])
                 && basePart.Length > 0 && basePart.All(c => char.IsAsciiLetter(c) || c == '-'))
             {
-                return new CanonicalSymbol(symbol.Replace('-', '.'), AssetClass.Stock, "USD", null);
+                return new CanonicalInstrument(symbol.Replace('-', '.'), AssetClass.Stock, "USD", null);
             }
 
             // Invalid format: dash found but doesn't match crypto or class-share.
@@ -298,40 +292,34 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 symbol);
         }
 
-        return new CanonicalSymbol(normalizedSymbol, AssetClass.Stock, "USD", null);
+        return new CanonicalInstrument(normalizedSymbol, AssetClass.Stock, "USD", null);
     }
 
     /// <inheritdoc />
-    public Contract ToIbContract(CanonicalSymbol symbol)
+    public Contract ToIbContract(CanonicalInstrument instrument)
     {
-        if (symbol is null)
-        {
-            throw new ArgumentNullException(nameof(symbol));
-        }
+        ArgumentNullException.ThrowIfNull(instrument);
 
-        var contract = symbol.AssetClass switch
+        var contract = instrument.AssetClass switch
         {
-            AssetClass.Stock => ToIbStock(symbol),
-            AssetClass.Index => ToIbIndex(symbol),
-            AssetClass.Option => ToIbOption(symbol),
-            AssetClass.Future => ToIbFuture(symbol),
-            AssetClass.Forex => ToIbForex(symbol),
-            AssetClass.Crypto => ToIbCrypto(symbol),
+            AssetClass.Stock => ToIbStock(instrument),
+            AssetClass.Index => ToIbIndex(instrument),
+            AssetClass.Option => ToIbOption(instrument),
+            AssetClass.Future => ToIbFuture(instrument),
+            AssetClass.Forex => ToIbForex(instrument),
+            AssetClass.Crypto => ToIbCrypto(instrument),
             _ => throw new SymbolTranslationException(
-                $"Unsupported asset class: {symbol.AssetClass}.",
-                symbol.Root),
+                $"Unsupported asset class: {instrument.AssetClass}.",
+                instrument.Root),
         };
 
         return contract;
     }
 
     /// <inheritdoc />
-    public CanonicalSymbol FromIbContract(Contract contract)
+    public CanonicalInstrument FromIbContract(Contract contract)
     {
-        if (contract is null)
-        {
-            throw new ArgumentNullException(nameof(contract));
-        }
+        ArgumentNullException.ThrowIfNull(contract);
 
         var secType = contract.SecType?.ToUpperInvariant() ?? string.Empty;
 
@@ -353,83 +341,83 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         catch (ArgumentException ex)
         {
             throw new SymbolTranslationException(
-                $"Cannot map IB contract for symbol '{contract.Symbol}' to a canonical symbol: {ex.Message}",
+                $"Cannot map IB contract for symbol '{contract.Symbol}' to a canonical instrument: {ex.Message}",
                 contract.Symbol,
                 ex);
         }
     }
 
-    private static string ToYahooStock(CanonicalSymbol symbol)
+    private static string ToYahooStock(CanonicalInstrument instrument)
     {
-        if (symbol.ExchangeMic is not null)
+        if (instrument.ExchangeMic is not null)
         {
-            if (InternationalEquityTable.TryGetValue(symbol.ExchangeMic, out var intlInfo))
+            if (InternationalEquityTable.TryGetValue(instrument.ExchangeMic, out var intlInfo))
             {
-                return symbol.Root + intlInfo.YahooSuffix;
+                return instrument.Root + intlInfo.YahooSuffix;
             }
 
-            if (!UsStockExchanges.Contains(symbol.ExchangeMic))
+            if (!UsStockExchanges.Contains(instrument.ExchangeMic))
             {
                 throw new SymbolTranslationException(
-                    $"Unsupported exchange MIC '{symbol.ExchangeMic}' for stock '{symbol.Root}'.",
-                    symbol.Root);
+                    $"Unsupported exchange MIC '{instrument.ExchangeMic}' for stock '{instrument.Root}'.",
+                    instrument.Root);
             }
         }
 
-        return symbol.Root.Replace('.', '-');
+        return instrument.Root.Replace('.', '-');
     }
 
-    private static string ToYahooIndex(CanonicalSymbol symbol)
+    private static string ToYahooIndex(CanonicalInstrument instrument)
     {
-        if (!IndexTable.TryGetValue(symbol.Root, out var indexInfo))
+        if (!IndexTable.TryGetValue(instrument.Root, out var indexInfo))
         {
             throw new SymbolTranslationException(
-                $"Cannot map index '{symbol.Root}' to a Yahoo Finance ticker.",
-                symbol.Root);
+                $"Cannot map index '{instrument.Root}' to a Yahoo Finance ticker.",
+                instrument.Root);
         }
 
         return indexInfo.YahooTicker;
     }
 
-    private static string ToYahooFuture(CanonicalSymbol symbol)
+    private static string ToYahooFuture(CanonicalInstrument instrument)
     {
-        if (!FuturesTable.TryGetValue(symbol.Root, out var futureInfo))
+        if (!FuturesTable.TryGetValue(instrument.Root, out var futureInfo))
         {
             throw new SymbolTranslationException(
-                $"Cannot map future '{symbol.Root}' to a Yahoo Finance ticker.",
-                symbol.Root);
+                $"Cannot map future '{instrument.Root}' to a Yahoo Finance ticker.",
+                instrument.Root);
         }
 
         return futureInfo.YahooTicker;
     }
 
-    private static string ToYahooForex(CanonicalSymbol symbol)
+    private static string ToYahooForex(CanonicalInstrument instrument)
     {
-        var parts = symbol.Root.Split('.');
+        var parts = instrument.Root.Split('.');
         if (parts.Length != 2)
         {
             throw new SymbolTranslationException(
-                $"Invalid forex root format: '{symbol.Root}'. Expected BASE.QUOTE.",
-                symbol.Root);
+                $"Invalid forex root format: '{instrument.Root}'. Expected BASE.QUOTE.",
+                instrument.Root);
         }
 
         return parts[0] + parts[1] + "=X";
     }
 
-    private static string ToYahooCrypto(CanonicalSymbol symbol)
+    private static string ToYahooCrypto(CanonicalInstrument instrument)
     {
-        var parts = symbol.Root.Split('.');
+        var parts = instrument.Root.Split('.');
         if (parts.Length != 2)
         {
             throw new SymbolTranslationException(
-                $"Invalid crypto root format: '{symbol.Root}'. Expected BASE.QUOTE.",
-                symbol.Root);
+                $"Invalid crypto root format: '{instrument.Root}'. Expected BASE.QUOTE.",
+                instrument.Root);
         }
 
         return parts[0] + "-" + parts[1];
     }
 
-    private static CanonicalSymbol FromYahooForex(string yahooSymbol)
+    private static CanonicalInstrument FromYahooForex(string yahooSymbol)
     {
         var baseQuote = yahooSymbol[..^2].ToUpperInvariant();
         if (baseQuote.Length != 6 || !baseQuote.All(char.IsAsciiLetterUpper))
@@ -442,25 +430,25 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         var baseCurrency = baseQuote[..3];
         var quoteCurrency = baseQuote[3..];
 
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             baseCurrency + "." + quoteCurrency,
             AssetClass.Forex,
             quoteCurrency,
             null);
     }
 
-    private static CanonicalSymbol FromYahooFuture(string yahooSymbol)
+    private static CanonicalInstrument FromYahooFuture(string yahooSymbol)
     {
         if (!YahooFutureToRoot.TryGetValue(yahooSymbol, out var mappedRoot))
         {
             throw new SymbolTranslationException(
-                $"Cannot map Yahoo future ticker '{yahooSymbol}' to a canonical symbol.",
+                $"Cannot map Yahoo future ticker '{yahooSymbol}' to a canonical instrument.",
                 yahooSymbol);
         }
 
         // Yahoo Finance futures tickers (e.g., "ES=F") do not encode expiration.
         // Expiration is required only when translating to an IB contract.
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             mappedRoot,
             AssetClass.Future,
             "USD",
@@ -468,7 +456,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             expiration: null);
     }
 
-    private static CanonicalSymbol FromYahooCrypto(string yahooSymbol)
+    private static CanonicalInstrument FromYahooCrypto(string yahooSymbol)
     {
         var dashIndex = yahooSymbol.LastIndexOf('-');
         if (dashIndex <= 0)
@@ -496,45 +484,45 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 yahooSymbol);
         }
 
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             baseCurrency + "." + quoteCurrency,
             AssetClass.Crypto,
             quoteCurrency,
             null);
     }
 
-    private static CanonicalSymbol FromYahooIndex(string yahooSymbol)
+    private static CanonicalInstrument FromYahooIndex(string yahooSymbol)
     {
         if (!YahooIndexToRoot.TryGetValue(yahooSymbol, out var root))
         {
             throw new SymbolTranslationException(
-                $"Cannot map Yahoo index ticker '{yahooSymbol}' to a canonical symbol.",
+                $"Cannot map Yahoo index ticker '{yahooSymbol}' to a canonical instrument.",
                 yahooSymbol);
         }
 
-        return new CanonicalSymbol(root, AssetClass.Index, "USD", null);
+        return new CanonicalInstrument(root, AssetClass.Index, "USD", null);
     }
 
-    private static Contract ToIbStock(CanonicalSymbol symbol)
+    private static Contract ToIbStock(CanonicalInstrument instrument)
     {
-        if (symbol.ExchangeMic is not null
-            && !UsStockExchanges.Contains(symbol.ExchangeMic)
-            && !InternationalEquityTable.ContainsKey(symbol.ExchangeMic))
+        if (instrument.ExchangeMic is not null
+            && !UsStockExchanges.Contains(instrument.ExchangeMic)
+            && !InternationalEquityTable.ContainsKey(instrument.ExchangeMic))
         {
             throw new SymbolTranslationException(
-                $"Unsupported exchange MIC '{symbol.ExchangeMic}' for stock '{symbol.Root}'.",
-                symbol.Root);
+                $"Unsupported exchange MIC '{instrument.ExchangeMic}' for stock '{instrument.Root}'.",
+                instrument.Root);
         }
 
         var contract = new Contract
         {
-            Symbol = symbol.Root.Replace('.', ' '),
+            Symbol = instrument.Root.Replace('.', ' '),
             SecType = "STK",
             Currency = "USD",
             Exchange = "SMART",
         };
 
-        if (symbol.ExchangeMic is not null && InternationalEquityTable.TryGetValue(symbol.ExchangeMic, out var intlInfo))
+        if (instrument.ExchangeMic is not null && InternationalEquityTable.TryGetValue(instrument.ExchangeMic, out var intlInfo))
         {
             contract.Currency = intlInfo.Currency;
             contract.Exchange = intlInfo.IbExchange;
@@ -543,91 +531,91 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         return contract;
     }
 
-    private static Contract ToIbIndex(CanonicalSymbol symbol)
+    private static Contract ToIbIndex(CanonicalInstrument instrument)
     {
-        if (!IndexTable.TryGetValue(symbol.Root, out var indexInfo))
+        if (!IndexTable.TryGetValue(instrument.Root, out var indexInfo))
         {
             throw new SymbolTranslationException(
-                $"Cannot map index '{symbol.Root}' to an IB contract.",
-                symbol.Root);
+                $"Cannot map index '{instrument.Root}' to an IB contract.",
+                instrument.Root);
         }
 
         return new Contract
         {
-            Symbol = symbol.Root,
+            Symbol = instrument.Root,
             SecType = "IND",
             Currency = "USD",
             Exchange = indexInfo.IbExchange,
         };
     }
 
-    private static Contract ToIbOption(CanonicalSymbol symbol)
+    private static Contract ToIbOption(CanonicalInstrument instrument)
     {
-        var right = symbol.Right == OptionRight.Call ? "C" : "P";
-        var strike = symbol.Strike ?? throw new SymbolTranslationException(
-            "Option canonical symbol requires a strike price.",
-            symbol.Root);
+        var right = instrument.Right == OptionRight.Call ? "C" : "P";
+        var strike = instrument.Strike ?? throw new SymbolTranslationException(
+            "Option canonical instrument requires a strike price.",
+            instrument.Root);
 
         return new Contract
         {
-            Symbol = symbol.Root,
+            Symbol = instrument.Root,
             SecType = "OPT",
-            Currency = symbol.Currency ?? "USD",
+            Currency = instrument.Currency ?? "USD",
             Exchange = "SMART",
-            LastTradeDateOrContractMonth = symbol.Expiration!.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+            LastTradeDateOrContractMonth = instrument.Expiration!.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
             Strike = (double)strike,
             Right = right,
-            Multiplier = symbol.Multiplier ?? "100",
+            Multiplier = instrument.Multiplier ?? "100",
         };
     }
 
-    private static Contract ToIbFuture(CanonicalSymbol symbol)
+    private static Contract ToIbFuture(CanonicalInstrument instrument)
     {
-        if (!FuturesTable.TryGetValue(symbol.Root, out var futureInfo))
+        if (!FuturesTable.TryGetValue(instrument.Root, out var futureInfo))
         {
             throw new SymbolTranslationException(
-                $"Cannot map future '{symbol.Root}' to an IB contract.",
-                symbol.Root);
+                $"Cannot map future '{instrument.Root}' to an IB contract.",
+                instrument.Root);
         }
 
-        if (symbol.Expiration is null)
+        if (instrument.Expiration is null)
         {
-            throw new SymbolTranslationException("Future contract requires an Expiration date.", symbol.Root);
+            throw new SymbolTranslationException("Future contract requires an Expiration date.", instrument.Root);
         }
 
         return new Contract
         {
-            Symbol = symbol.Root,
+            Symbol = instrument.Root,
             SecType = "FUT",
-            Currency = symbol.Currency ?? "USD",
+            Currency = instrument.Currency ?? "USD",
             Exchange = futureInfo.IbExchange,
-            LastTradeDateOrContractMonth = symbol.Expiration.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+            LastTradeDateOrContractMonth = instrument.Expiration.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
         };
     }
 
-    private static Contract ToIbForex(CanonicalSymbol symbol)
+    private static Contract ToIbForex(CanonicalInstrument instrument)
     {
         return new Contract
         {
-            Symbol = symbol.Root,
+            Symbol = instrument.Root,
             SecType = "CASH",
-            Currency = symbol.Currency,
+            Currency = instrument.Currency,
             Exchange = "IDEALPRO",
         };
     }
 
-    private static Contract ToIbCrypto(CanonicalSymbol symbol)
+    private static Contract ToIbCrypto(CanonicalInstrument instrument)
     {
         return new Contract
         {
-            Symbol = symbol.Root.Split('.')[0],
+            Symbol = instrument.Root.Split('.')[0],
             SecType = "CRYPTO",
-            Currency = symbol.Currency,
+            Currency = instrument.Currency,
             Exchange = "PAXOS",
         };
     }
 
-    private static CanonicalSymbol FromIbStock(Contract contract)
+    private static CanonicalInstrument FromIbStock(Contract contract)
     {
         var symbol = (contract.Symbol ?? string.Empty).Trim();
 
@@ -643,7 +631,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                     contract.Symbol);
             }
 
-            return new CanonicalSymbol(root, AssetClass.Stock, "USD", usMic);
+            return new CanonicalInstrument(root, AssetClass.Stock, "USD", usMic);
         }
 
         // Check for SMART + USD → default US stock behavior.
@@ -658,7 +646,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                     contract.Symbol);
             }
 
-            return new CanonicalSymbol(root, AssetClass.Stock, "USD", null);
+            return new CanonicalInstrument(root, AssetClass.Stock, "USD", null);
         }
 
         // Look up MIC by IB exchange name (reverse lookup from curated table).
@@ -667,19 +655,19 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             var intlInfo = InternationalEquityTable[mic];
             try
             {
-                return new CanonicalSymbol(symbol, AssetClass.Stock, intlInfo.Currency, mic);
+                return new CanonicalInstrument(symbol, AssetClass.Stock, intlInfo.Currency, mic);
             }
             catch (ArgumentException ex)
             {
                 throw new SymbolTranslationException(
-                    $"Cannot map IB stock contract '{symbol}' on exchange '{contract.Exchange}' to a canonical symbol.",
+                    $"Cannot map IB stock contract '{symbol}' on exchange '{contract.Exchange}' to a canonical instrument.",
                     contract.Symbol,
                     ex);
             }
         }
 
         throw new SymbolTranslationException(
-            $"Cannot map IB stock contract '{symbol}' (Exchange={contract.Exchange}, Currency={contract.Currency}) to a canonical symbol.",
+            $"Cannot map IB stock contract '{symbol}' (Exchange={contract.Exchange}, Currency={contract.Currency}) to a canonical instrument.",
             contract.Symbol);
     }
 
@@ -718,14 +706,14 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
         return symbol.ToUpperInvariant();
     }
 
-    private static CanonicalSymbol FromIbIndex(Contract contract)
+    private static CanonicalInstrument FromIbIndex(Contract contract)
     {
         var symbol = contract.Symbol ?? string.Empty;
 
         if (!IndexTable.TryGetValue(symbol, out var indexInfo))
         {
             throw new SymbolTranslationException(
-                $"Cannot map IB index '{symbol}' to a canonical symbol.",
+                $"Cannot map IB index '{symbol}' to a canonical instrument.",
                 contract.Symbol);
         }
 
@@ -739,10 +727,10 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 contract.Symbol);
         }
 
-        return new CanonicalSymbol(symbol, AssetClass.Index, "USD", null);
+        return new CanonicalInstrument(symbol, AssetClass.Index, "USD", null);
     }
 
-    private static CanonicalSymbol FromIbOption(Contract contract)
+    private static CanonicalInstrument FromIbOption(Contract contract)
     {
         var symbol = contract.Symbol ?? string.Empty;
         var rightChar = (contract.Right ?? string.Empty).ToUpperInvariant();
@@ -751,7 +739,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             "C" => OptionRight.Call,
             "P" => OptionRight.Put,
             _ => throw new SymbolTranslationException(
-                $"Cannot map IB option right '{contract.Right}' to a canonical symbol.",
+                $"Cannot map IB option right '{contract.Right}' to a canonical instrument.",
                 contract.Symbol),
         };
 
@@ -796,7 +784,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 ex);
         }
 
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             symbol,
             AssetClass.Option,
             contract.Currency,
@@ -807,14 +795,14 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             string.IsNullOrWhiteSpace(contract.Multiplier) ? null : contract.Multiplier);
     }
 
-    private static CanonicalSymbol FromIbFuture(Contract contract)
+    private static CanonicalInstrument FromIbFuture(Contract contract)
     {
         var symbol = contract.Symbol ?? string.Empty;
 
         if (!FuturesTable.TryGetValue(symbol, out var futureInfo))
         {
             throw new SymbolTranslationException(
-                $"Cannot map IB future '{symbol}' to a canonical symbol.",
+                $"Cannot map IB future '{symbol}' to a canonical instrument.",
                 contract.Symbol);
         }
 
@@ -847,7 +835,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 ex);
         }
 
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             symbol,
             AssetClass.Future,
             string.IsNullOrWhiteSpace(contract.Currency) ? "USD" : contract.Currency,
@@ -855,7 +843,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
             expiration);
     }
 
-    private static CanonicalSymbol FromIbForex(Contract contract)
+    private static CanonicalInstrument FromIbForex(Contract contract)
     {
         var symbol = (contract.Symbol ?? string.Empty).Trim();
 
@@ -895,7 +883,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                     contract.Symbol);
             }
 
-            return new CanonicalSymbol(
+            return new CanonicalInstrument(
                 bareRoot,
                 AssetClass.Forex,
                 currency,
@@ -931,14 +919,14 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 contract.Symbol);
         }
 
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             root,
             AssetClass.Forex,
             currency,
             null);
     }
 
-    private static CanonicalSymbol FromIbCrypto(Contract contract)
+    private static CanonicalInstrument FromIbCrypto(Contract contract)
     {
         var symbol = (contract.Symbol ?? string.Empty).Trim();
 
@@ -970,7 +958,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                     contract.Symbol);
             }
 
-            return new CanonicalSymbol(
+            return new CanonicalInstrument(
                 bareRoot,
                 AssetClass.Crypto,
                 currency,
@@ -1006,7 +994,7 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
                 contract.Symbol);
         }
 
-        return new CanonicalSymbol(
+        return new CanonicalInstrument(
             root,
             AssetClass.Crypto,
             currency,

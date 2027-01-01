@@ -60,7 +60,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_ReturnsValidChronologicalCandles()
     {
-        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
         var from = new DateTimeOffset(2025, 1, 2, 0, 0, 0, TimeSpan.Zero);
         var to = new DateTimeOffset(2025, 1, 31, 0, 0, 0, TimeSpan.Zero);
 
@@ -89,7 +89,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetLatestCandleAsync_ReturnsValidCandle()
     {
-        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
         var candle = await _provider.GetLatestCandleAsync(canonicalSymbol);
 
         Assert.NotNull(candle);
@@ -102,7 +102,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_ThrowsForInvalidSymbol()
     {
-        var canonicalSymbol = new CanonicalSymbol("ZZZNOTREAL123", AssetClass.Stock, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("ZZZNOTREAL123", AssetClass.Stock, "USD", "XNYS");
         var from = new DateTimeOffset(2025, 1, 2, 0, 0, 0, TimeSpan.Zero);
         var to = new DateTimeOffset(2025, 1, 31, 0, 0, 0, TimeSpan.Zero);
 
@@ -113,7 +113,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_BRK_B_ClassShare_ReturnsValidCandles()
     {
-        var canonicalSymbol = new CanonicalSymbol("BRK.B", AssetClass.Stock, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("BRK.B", AssetClass.Stock, "USD", "XNYS");
 
         var candles = await _provider.GetHistoricalCandlesAsync(canonicalSymbol, YahooFixedFrom, YahooFixedTo);
 
@@ -135,7 +135,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_SPX_Index_ReturnsValidCandles()
     {
-        var canonicalSymbol = new CanonicalSymbol("SPX", AssetClass.Index, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("SPX", AssetClass.Index, "USD", "XNYS");
 
         var candles = await _provider.GetHistoricalCandlesAsync(canonicalSymbol, YahooFixedFrom, YahooFixedTo);
 
@@ -155,7 +155,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_EUR_USD_Forex_ReturnsValidCandles()
     {
-        var canonicalSymbol = new CanonicalSymbol("EUR.USD", AssetClass.Forex, "USD", null);
+        var canonicalSymbol = new CanonicalInstrument("EUR.USD", AssetClass.Forex, "USD", null);
 
         var candles = await _provider.GetHistoricalCandlesAsync(canonicalSymbol, YahooFixedFrom, YahooFixedTo);
 
@@ -180,7 +180,7 @@ public class YahooFinanceProviderIntegrationTests
         var from = new DateTimeOffset(2025, 12, 1, 0, 0, 0, TimeSpan.Zero);
         var to = new DateTimeOffset(2025, 12, 15, 0, 0, 0, TimeSpan.Zero);
 
-        var canonicalSymbol = new CanonicalSymbol("BTC.USD", AssetClass.Crypto, "USD", null);
+        var canonicalSymbol = new CanonicalInstrument("BTC.USD", AssetClass.Crypto, "USD", null);
 
         var candles = await _provider.GetHistoricalCandlesAsync(canonicalSymbol, from, to);
 
@@ -200,7 +200,7 @@ public class YahooFinanceProviderIntegrationTests
     [Fact]
     public async Task GetHistoricalCandlesAsync_ES_Future_ReturnsValidCandles()
     {
-        var canonicalSymbol = new CanonicalSymbol("ES", AssetClass.Future, "USD", null);
+        var canonicalSymbol = new CanonicalInstrument("ES", AssetClass.Future, "USD", null);
 
         var candles = await _provider.GetHistoricalCandlesAsync(canonicalSymbol, YahooFixedFrom, YahooFixedTo);
 

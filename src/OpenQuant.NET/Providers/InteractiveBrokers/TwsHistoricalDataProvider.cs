@@ -86,14 +86,14 @@ public sealed class TwsHistoricalDataProvider : ICanonicalMarketDataProvider
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(
-        CanonicalSymbol symbol,
+        CanonicalInstrument instrument,
         DateTimeOffset from,
         DateTimeOffset to,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentNullException.ThrowIfNull(instrument);
 
-        var contract = _translator.ToIbContract(symbol);
+        var contract = _translator.ToIbContract(instrument);
         Contract resolvedContract = contract;
 
         if (_contractResolver is not null)
@@ -106,16 +106,16 @@ public sealed class TwsHistoricalDataProvider : ICanonicalMarketDataProvider
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<Candle>> GetCandlesAsync(
-        CanonicalSymbol symbol,
+        CanonicalInstrument instrument,
         DateTimeOffset asOf,
         int count,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentNullException.ThrowIfNull(instrument);
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
 
         return await FetchTruncatedAsync(
-            (from, to, ct) => GetHistoricalCandlesAsync(symbol, from, to, ct),
+            (from, to, ct) => GetHistoricalCandlesAsync(instrument, from, to, ct),
             asOf,
             count,
             cancellationToken).ConfigureAwait(false);
@@ -123,13 +123,13 @@ public sealed class TwsHistoricalDataProvider : ICanonicalMarketDataProvider
 
     /// <inheritdoc />
     public async Task<Candle?> GetLatestCandleAsync(
-        CanonicalSymbol symbol,
+        CanonicalInstrument instrument,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(symbol);
+        ArgumentNullException.ThrowIfNull(instrument);
 
         return await FetchLatestAsync(
-            (from, to, ct) => GetHistoricalCandlesAsync(symbol, from, to, ct),
+            (from, to, ct) => GetHistoricalCandlesAsync(instrument, from, to, ct),
             cancellationToken).ConfigureAwait(false);
     }
 

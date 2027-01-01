@@ -2,7 +2,7 @@
 
 ## Summary
 
-Introduce a provider-neutral `CanonicalSymbol` and deterministic translation to Yahoo Finance tickers and `IBApi.Contract`, then expose canonical overloads on both market-data providers without breaking the existing `string`-based `IMarketDataProvider` API. This lets callers use one symbol vocabulary (`BRK.B`, `SPX`, `EUR.USD`) across Yahoo and TWS while making unsupported or ambiguous mappings fail explicitly.
+Introduce a two-type canonical model — `CanonicalSymbol` (ticker/listing identity) and `CanonicalInstrument` (composes a symbol with asset class and contract terms) — plus deterministic translation to Yahoo Finance tickers and `IBApi.Contract`, then expose canonical overloads on both market-data providers without breaking the existing `string`-based `IMarketDataProvider` API. This lets callers use one symbol vocabulary (`BRK.B`, `SPX`, `EUR.USD`) across Yahoo and TWS while making unsupported or ambiguous mappings fail explicitly.
 
 ## Inputs
 
@@ -34,9 +34,24 @@ using OpenQuant.Models;  // required for OptionRight
 public enum AssetClass { Stock, Index, Option, Future, Forex, Crypto }
 // OptionRight is defined in OpenQuant.Models, not OpenQuant.Symbols
 
+// CanonicalSymbol — ticker/listing identity only (no asset class or derivative fields)
 public sealed record CanonicalSymbol
 {
     public CanonicalSymbol(
+        string root,
+        string? currency = null,
+        string? exchangeMic = null);
+
+    public string Root { get; }
+    public string? Currency { get; }
+    public string? ExchangeMic { get; }       // ISO 10383 MIC, uppercase; null = home/default listing
+}
+
+// CanonicalInstrument — composes CanonicalSymbol with asset class and contract terms
+public sealed record CanonicalInstrument
+{
+    // Convenience ctor: all parameters in one call
+    public CanonicalInstrument(
         string root,
         AssetClass assetClass = AssetClass.Stock,
         string? currency = null,
@@ -46,14 +61,25 @@ public sealed record CanonicalSymbol
         OptionRight? right = null,
         string? multiplier = null);
 
-    public string Root { get; }
+    // Composition ctor: share a CanonicalSymbol across instruments
+    public CanonicalInstrument(
+        CanonicalSymbol symbol,
+        AssetClass assetClass = AssetClass.Stock,
+        DateOnly? expiration = null,
+        decimal? strike = null,
+        OptionRight? right = null,
+        string? multiplier = null);
+
+    public CanonicalSymbol Symbol { get; }
     public AssetClass AssetClass { get; }
-    public string? Currency { get; }
-    public string? ExchangeMic { get; }       // ISO 10383 MIC, uppercase; null = home/default listing
     public DateOnly? Expiration { get; }
     public decimal? Strike { get; }
     public OptionRight? Right { get; }
     public string? Multiplier { get; }
+    // Pass-through convenience properties (excluded from value equality)
+    public string Root => Symbol.Root;
+    public string? Currency => Symbol.Currency;
+    public string? ExchangeMic => Symbol.ExchangeMic;
 }
 
 public sealed class SymbolTranslationException : Exception
@@ -64,14 +90,14 @@ public sealed class SymbolTranslationException : Exception
 
 public interface IYahooSymbolTranslator
 {
-    string ToYahooSymbol(CanonicalSymbol symbol);
-    CanonicalSymbol FromYahooSymbol(string symbol);
+    string ToYahooSymbol(CanonicalInstrument instrument);
+    CanonicalInstrument FromYahooSymbol(string symbol);
 }
 
 public interface IIbContractTranslator
 {
-    IBApi.Contract ToIbContract(CanonicalSymbol symbol);
-    CanonicalSymbol FromIbContract(IBApi.Contract contract);
+    IBApi.Contract ToIbContract(CanonicalInstrument instrument);
+    CanonicalInstrument FromIbContract(IBApi.Contract contract);
 }
 
 public interface ISymbolTranslator : IYahooSymbolTranslator, IIbContractTranslator;
@@ -86,9 +112,11 @@ public sealed class DefaultSymbolTranslator : ISymbolTranslator
 `CanonicalSymbol` validation (thrown from its constructor):
 - `root`: non-null/non-whitespace, trimmed, uppercased with `InvariantCulture`; must not contain whitespace; `.` allowed for share classes.
 - `currency`: if set, exactly 3 ASCII letters (normalized); `exchangeMic`: if set, 4 uppercase ASCII letters/digits (normalized).
+
+`CanonicalInstrument` validation (thrown from its constructor):
 - `AssetClass.Option`: requires `Expiration`, `Strike > 0`, `Right`; `Multiplier` optional positive numeric string (defaults to `"100"` when translating to IB).
-- `AssetClass.Future`: `Expiration` optional at construction (required only when translating to an IB contract); `Multiplier` must be `null`.
-- `AssetClass.Forex` / `AssetClass.Crypto`: `Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE); `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
+- `AssetClass.Future`: `Expiration` optional at construction (required only when translating to an IB contract); `Strike`, `Right`, `Multiplier` must be `null`.
+- `AssetClass.Forex` / `AssetClass.Crypto`: `Symbol.Root` must match `^[A-Z]{3}\.[A-Z]{3}$` (BASE.QUOTE); `Currency` defaults to the QUOTE part when omitted and must equal QUOTE when supplied (`ArgumentException` otherwise); `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
 - Other asset classes: `Expiration`, `Strike`, `Right`, `Multiplier` must be `null`.
 
 > **Note:** `AssetClass` is defined in `OpenQuant.Symbols.AssetClass`; `OptionRight` reuses `OpenQuant.Models.OptionRight` (not `OpenQuant.Symbols`).
@@ -98,9 +126,9 @@ New interface in `src/OpenQuant.NET/ICanonicalMarketDataProvider.cs` (namespace 
 ```csharp
 public interface ICanonicalMarketDataProvider : IMarketDataProvider
 {
-    Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(CanonicalSymbol symbol, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<Candle>> GetCandlesAsync(CanonicalSymbol symbol, DateTimeOffset asOf, int count, CancellationToken cancellationToken = default);
-    Task<Candle?> GetLatestCandleAsync(CanonicalSymbol symbol, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Candle>> GetHistoricalCandlesAsync(CanonicalInstrument instrument, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Candle>> GetCandlesAsync(CanonicalInstrument instrument, DateTimeOffset asOf, int count, CancellationToken cancellationToken = default);
+    Task<Candle?> GetLatestCandleAsync(CanonicalInstrument instrument, CancellationToken cancellationToken = default);
 }
 ```
 
@@ -110,7 +138,7 @@ Constructor additions (all optional parameters appended last, preserving source 
 
 ## Mapping rules (canonical <-> provider)
 
-Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaults to `USD` for US stocks, to the mapped currency for international equities/FX/crypto; `ExchangeMic` is optional and defaults to the home listing.
+Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaults to `USD` for US stocks, to the mapped currency for international equities/FX/crypto; `ExchangeMic` is optional and defaults to the home listing. The `CanonicalInstrument.Symbol` property holds the `CanonicalSymbol` (ticker, currency, MIC); `CanonicalInstrument.Root` is a convenience pass-through.
 
 1. **US stocks** (`AssetClass.Stock`, MIC in `{XNYS, XNAS, ARCX}` or `null`):
    - Yahoo: replace `.` with `-` (`BRK.B` -> `BRK-B`).
@@ -135,11 +163,11 @@ Canonical root uses `.` for class shares (`BRK.B`), uppercase; `Currency` defaul
 5. **Crypto** (`AssetClass.Crypto`, root must match `^[A-Z]{3}\.[A-Z]{3}$`, currency = quote):
    - Yahoo: `<BASE>-<QUOTE>`; IB: `Symbol = BASE`, `SecType = "CRYPTO"`, `Exchange = "PAXOS"`, `Currency = QUOTE`.
    - Reverse Yahoo and IB CRYPTO contracts; Currency defaults to QUOTE when omitted and must equal QUOTE when supplied.
-6. **Options** (`AssetClass.Option`):
+6. **Options** (`CanonicalInstrument.AssetClass == Option`):
    - IB: `Symbol = root`, `SecType = "OPT"`, `Currency = canonical.Currency ?? "USD"`, `Exchange = "SMART"`, `LastTradeDateOrContractMonth = Expiration.ToString("yyyyMMdd", InvariantCulture)`, `Strike`, `Right = Right == Call ? "C" : "P"`, `Multiplier = canonical.Multiplier ?? "100"`.
    - Yahoo: always throws `SymbolTranslationException` (Yahoo chart API has no option-chain history).
    - Reverse IB `OPT` -> canonical Option; reverse Yahoo options unsupported.
-7. **Futures** (`AssetClass.Future`):
+7. **Futures** (`CanonicalInstrument.AssetClass == Future`):
    - IB: `Symbol = root`, `SecType = "FUT"`, `Currency = canonical.Currency ?? "USD"`, `Exchange = mapped IB exchange (CME -> "CME", NQ -> "CME", YM -> "CBOT", CL -> "NYMEX", GC -> "COMEX")`, `LastTradeDateOrContractMonth = Expiration.ToString("yyyyMMdd", InvariantCulture)`.
    - Yahoo: curated `ES -> ES=F`, `NQ -> NQ=F`, `YM -> YM=F`, `CL -> CL=F`, `GC -> GC=F`; unmapped root throws.
    - Reverse IB `FUT` for mapped exchanges; reverse Yahoo `...=F` for mapped roots.
@@ -174,7 +202,7 @@ Any unmapped, ambiguous, or malformed input throws `SymbolTranslationException` 
 
 | Question | Decision | Alternatives | Rationale |
 | --- | --- | --- | --- |
-| Canonical representation | Value record `CanonicalSymbol` (root, asset class, currency, MIC, derivative fields) | Single canonical string; direct TWS<->Yahoo map | Preserves instrument identity needed by IB contracts and avoids ambiguity; extensible to a third provider. |
+| Canonical representation | Two-type model: `CanonicalSymbol` (ticker/listing only) + `CanonicalInstrument` (composes symbol with asset class and contract terms) | Single type with all fields; single canonical string | Separates ticker identity from product terms; `Symbol` property on `Instrument` extracts ticker; prevents invalid combinations (e.g. strike on a stock). |
 | Class-share separator | `.` canonical, `-` Yahoo, space IB | Space canonical; explicit per-symbol table | Least surprising for .NET callers; deterministic generic rule covers all class shares. |
 | Exchange identity | ISO 10383 MIC | IB exchange codes; Yahoo suffixes | Provider-neutral and unambiguous; maps cleanly into both provider tables. |
 | API compatibility | Additive `ICanonicalMarketDataProvider` + optional translator ctor params | Replace `string` in `IMarketDataProvider` | No breaking change for existing consumers; new callers opt into canonical overloads. |

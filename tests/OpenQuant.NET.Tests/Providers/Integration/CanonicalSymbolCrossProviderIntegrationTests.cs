@@ -49,7 +49,7 @@ public sealed class CanonicalSymbolCrossProviderIntegrationTests
             return;
         }
 
-        var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
 
         // Fetch from IB
         using var ibTimeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
@@ -101,7 +101,7 @@ public sealed class CanonicalSymbolCrossProviderIntegrationTests
             return;
         }
 
-        var canonicalSymbol = new CanonicalSymbol("BRK.B", AssetClass.Stock, "USD", "XNYS");
+        var canonicalSymbol = new CanonicalInstrument("BRK.B", AssetClass.Stock, "USD", "XNYS");
 
         // Fetch from IB
         using var ibTimeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);
@@ -152,7 +152,7 @@ public sealed class CanonicalSymbolCrossProviderIntegrationTests
             return;
         }
 
-        var canonicalSymbol = new CanonicalSymbol("SPX", AssetClass.Index, "USD");
+        var canonicalSymbol = new CanonicalInstrument("SPX", AssetClass.Index, "USD");
 
         // Fetch from IB
         using var ibTimeout = new CancellationTokenSource(_fixture.Config.RequestTimeout);

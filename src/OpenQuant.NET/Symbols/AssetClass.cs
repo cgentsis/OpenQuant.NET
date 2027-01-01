@@ -1,7 +1,7 @@
 namespace OpenQuant.Symbols;
 
 /// <summary>
-/// Categorizes the type of financial instrument represented by a <see cref="CanonicalSymbol"/>.
+/// Categorizes the type of financial instrument represented by a <see cref="CanonicalInstrument"/>.
 /// </summary>
 public enum AssetClass
 {

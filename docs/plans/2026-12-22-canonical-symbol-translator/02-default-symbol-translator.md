@@ -2,11 +2,15 @@
 
 ## Goal
 
-Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` with deterministic offline rules covering US stocks, international equities, indices, FX, crypto, options, and futures, plus reverse mapping and explicit failure on unsupported/ambiguous input.
+Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` with deterministic offline rules covering US stocks, international equities, indices, FX, crypto, options, and futures, plus reverse mapping and explicit failure on unsupported/ambiguous input. All translator methods operate on `CanonicalInstrument` (forward) and return `CanonicalInstrument` (reverse); callers extract the ticker via `.Symbol` (a `CanonicalSymbol`).
 
 ## Acceptance criteria
 
-- `IYahooSymbolTranslator`, `IIbContractTranslator`, `ISymbolTranslator`, and `DefaultSymbolTranslator` match the locked API contract in `index.md`.
+- `IYahooSymbolTranslator`, `IIbContractTranslator`, `ISymbolTranslator`, and `DefaultSymbolTranslator` match the locked API contract in `index.md`:
+  - `ToYahooSymbol(CanonicalInstrument instrument) -> string`
+  - `FromYahooSymbol(string symbol) -> CanonicalInstrument`
+  - `ToIbContract(CanonicalInstrument instrument) -> Contract`
+  - `FromIbContract(Contract contract) -> CanonicalInstrument`
 - `DefaultSymbolTranslator.Instance` returns a shared stateless instance; public parameterless constructor also works.
 - All mapping rules in `index.md` ("Mapping rules") are implemented in both forward directions (`ToYahooSymbol`, `ToIbContract`) and reverse directions (`FromYahooSymbol`, `FromIbContract`) where supported:
   - US class shares: `BRK.B` -> `BRK-B` / `Contract { Symbol = "BRK B", SecType = "STK", Currency = "USD", Exchange = "SMART" }`.
@@ -15,6 +19,7 @@ Implement provider-neutral translator interfaces and `DefaultSymbolTranslator` w
   - Generic FX `<BASE>.<QUOTE>` and crypto `<BASE>.<QUOTE>` rules, both directions.
   - Options -> IB `Contract` (expiry `yyyyMMdd`, right `C`/`P`, default multiplier `"100"` when `Multiplier` is null; custom `Multiplier` supported); Yahoo throws `SymbolTranslationException`.
   - Futures -> IB `Contract` (mapped exchange, expiry `yyyyMMdd`) and Yahoo `...=F` for curated roots (`ES`, `NQ`, `YM`, `CL`, `GC`); unmapped throws.
+- `CanonicalInstrument.Symbol` on reverse results is a `CanonicalSymbol` (ticker-only, no asset class or derivative fields).
 - Unsupported, ambiguous, or malformed input throws `SymbolTranslationException` with the offending symbol in `Symbol`. Syntactically valid unadorned ticker strings default to US `Stock` (`USD`, `ExchangeMic = null`); malformed strings (stray `.`/`-` separators, leftover `=X`/`=F` that aren't valid derivatives, unknown exchange suffixes) throw `SymbolTranslationException` with `Symbol` set.
 - Round-trip tests pass for supported cases in both directions.
 - Null arguments to public methods throw `ArgumentNullException`.

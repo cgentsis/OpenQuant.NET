@@ -2,18 +2,18 @@
 
 ## Goal
 
-Expose `CanonicalSymbol` overloads on both market-data providers via `ICanonicalMarketDataProvider` without breaking `IMarketDataProvider` or existing string-based behavior.
+Expose `CanonicalInstrument` overloads on both market-data providers via `ICanonicalMarketDataProvider` without breaking `IMarketDataProvider` or existing string-based behavior.
 
 ## Acceptance criteria
 
-- `src/OpenQuant.NET/ICanonicalMarketDataProvider.cs` defines `ICanonicalMarketDataProvider : IMarketDataProvider` with the three `CanonicalSymbol` overloads specified in `index.md`.
+- `src/OpenQuant.NET/ICanonicalMarketDataProvider.cs` defines `ICanonicalMarketDataProvider : IMarketDataProvider` with the three `CanonicalInstrument` overloads specified in `index.md`.
 - `YahooFinanceProvider` implements `ICanonicalMarketDataProvider`:
   - Constructor `YahooFinanceProvider(HttpClient httpClient, Uri? baseUri = null, RetryOptions? retryOptions = null, ISymbolTranslator? translator = null)` (existing call sites compile unchanged; `RetryOptions` is `public sealed record` in `OpenQuant.Infrastructure`).
-  - Canonical overloads translate via `_translator.ToYahooSymbol` and delegate to the existing string methods.
+  - Canonical overloads translate via `_translator.ToYahooSymbol(instrument)` and delegate to the existing string methods.
   - Existing string methods keep their exact current behavior (no translation).
 - `TwsHistoricalDataProvider` implements `ICanonicalMarketDataProvider`:
   - Constructor `TwsHistoricalDataProvider(IInteractiveBrokersClient client, IbConnectionInfo connectionInfo, ISymbolTranslator? translator = null, IIbContractResolver? contractResolver = null)`.
-  - Canonical `GetHistoricalCandlesAsync` calls `_client.GetHistoricalCandlesAsync(_connectionInfo, _translator.ToIbContract(symbol), from, to, cancellationToken)`.
+  - Canonical `GetHistoricalCandlesAsync` calls `_client.GetHistoricalCandlesAsync(_connectionInfo, _translator.ToIbContract(instrument), from, to, cancellationToken)`.
   - Canonical `GetCandlesAsync` and `GetLatestCandleAsync` reuse the same calendar-day buffer (1.3x + 5) and 2-hour lookback logic as the string versions, without duplicating logic (extract a private helper taking a range-fetch delegate).
   - Existing string methods and `BuildContract` remain unchanged.
 - Null `translator` argument explicitly falls back to `DefaultSymbolTranslator.Instance`; a supplied custom translator is used for canonical calls only.

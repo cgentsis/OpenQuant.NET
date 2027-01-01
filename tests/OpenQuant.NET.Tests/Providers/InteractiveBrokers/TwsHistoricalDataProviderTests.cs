@@ -28,8 +28,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client = new FakeHistoricalBrokersClient(SampleCandles);
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            var result = await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            var result = await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
 
             Assert.Equal(SampleCandles.Count, result.Count);
             Assert.Equal(SampleCandles[0].Close, result[0].Close);
@@ -47,8 +47,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client = new FakeHistoricalBrokersClient(SampleCandles);
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol("BRK.B", AssetClass.Stock, "USD", "XNYS");
-            await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument("BRK.B", AssetClass.Stock, "USD", "XNYS");
+            await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
 
             Assert.NotNull(client.CapturedContract);
             Assert.Equal("BRK B", client.CapturedContract.Symbol);
@@ -63,8 +63,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client = new FakeHistoricalBrokersClient(SampleCandles);
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            var result = await provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 2);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            var result = await provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 2);
 
             Assert.Equal(2, result.Count);
             Assert.Equal(SampleCandles[1].Timestamp, result[0].Timestamp);
@@ -77,8 +77,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client = new FakeHistoricalBrokersClient(SampleCandles);
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            var latest = await provider.GetLatestCandleAsync(canonicalSymbol);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            var latest = await provider.GetLatestCandleAsync(instrument);
 
             Assert.NotNull(latest);
             Assert.Equal(SampleCandles[^1].Close, latest.Close);
@@ -91,7 +91,7 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
             await Assert.ThrowsAsync<ArgumentNullException>(() =>
-                provider.GetHistoricalCandlesAsync((CanonicalSymbol)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+                provider.GetHistoricalCandlesAsync((CanonicalInstrument)null!, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
         }
 
         [Fact]
@@ -101,7 +101,7 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
             await Assert.ThrowsAsync<ArgumentNullException>(() =>
-                provider.GetCandlesAsync((CanonicalSymbol)null!, DateTimeOffset.UtcNow, 10));
+                provider.GetCandlesAsync((CanonicalInstrument)null!, DateTimeOffset.UtcNow, 10));
         }
 
         [Fact]
@@ -111,7 +111,7 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
             await Assert.ThrowsAsync<ArgumentNullException>(() =>
-                provider.GetLatestCandleAsync((CanonicalSymbol)null!));
+                provider.GetLatestCandleAsync((CanonicalInstrument)null!));
         }
 
         [Fact]
@@ -121,8 +121,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var customTranslator = new FakeCustomSymbolTranslator();
             var provider = new TwsHistoricalDataProvider(client, DummyConnection, customTranslator);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
 
             Assert.NotNull(client.CapturedContract);
             Assert.Equal("FAKE-IB-SYMBOL", client.CapturedContract.Symbol);
@@ -134,9 +134,9 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client = new FakeHistoricalBrokersClient();
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-                provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 0));
+                provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 0));
         }
 
         [Fact]
@@ -162,8 +162,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             });
             var provider = new TwsHistoricalDataProvider(client, DummyConnection, contractResolver: resolver);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
 
             Assert.NotNull(client.CapturedContract);
             Assert.Equal(12345, client.CapturedContract.ConId);
@@ -184,8 +184,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             });
             var provider = new TwsHistoricalDataProvider(client, DummyConnection, contractResolver: resolver);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            await provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 5);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            await provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 5);
 
             Assert.NotNull(client.CapturedContract);
             Assert.Equal(67890, client.CapturedContract.ConId);
@@ -205,8 +205,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             });
             var provider = new TwsHistoricalDataProvider(client, DummyConnection, contractResolver: resolver);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            await provider.GetLatestCandleAsync(canonicalSymbol);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            await provider.GetLatestCandleAsync(instrument);
 
             Assert.NotNull(client.CapturedContract);
             Assert.Equal(11111, client.CapturedContract.ConId);
@@ -219,10 +219,10 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var resolver = new FailingContractResolver(new SymbolTranslationException("No match", "AAPL"));
             var provider = new TwsHistoricalDataProvider(client, DummyConnection, contractResolver: resolver);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
 
             SymbolTranslationException exception = await Assert.ThrowsAsync<SymbolTranslationException>(
-                () => provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
+                () => provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow));
 
             Assert.Equal("AAPL", exception.Symbol);
         }
@@ -233,8 +233,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client = new FakeHistoricalBrokersClient(SampleCandles);
             var provider = new TwsHistoricalDataProvider(client, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol("AAPL", AssetClass.Stock, "USD", "XNYS");
-            await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument("AAPL", AssetClass.Stock, "USD", "XNYS");
+            await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
 
             // Without a resolver, the contract comes from the default translator (no ConId).
             Assert.NotNull(client.CapturedContract);
@@ -318,8 +318,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client2 = new FakeHistoricalBrokersClient(SampleCandles);
             provider = new TwsHistoricalDataProvider(client2, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
-            await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+            await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
             var canonicalContract = client2.CapturedContract!;
 
             Assert.Equal(stringContract.Symbol, canonicalContract.Symbol);
@@ -341,8 +341,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client2 = new FakeHistoricalBrokersClient(SampleCandles);
             provider = new TwsHistoricalDataProvider(client2, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
-            await provider.GetHistoricalCandlesAsync(canonicalSymbol, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
+            var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+            await provider.GetHistoricalCandlesAsync(instrument, DateTimeOffset.UnixEpoch, DateTimeOffset.UtcNow);
             var canonicalContract = client2.CapturedContract!;
 
             // String overload passes "BRK.B" directly; canonical translates to "BRK B".
@@ -454,8 +454,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client2 = new FakeHistoricalBrokersClient(SampleCandles);
             provider = new TwsHistoricalDataProvider(client2, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
-            await provider.GetCandlesAsync(canonicalSymbol, DateTimeOffset.UtcNow, 5);
+            var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+            await provider.GetCandlesAsync(instrument, DateTimeOffset.UtcNow, 5);
             var canonicalContract = client2.CapturedContract!;
 
             Assert.Equal(stringContract.Symbol, canonicalContract.Symbol);
@@ -477,8 +477,8 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
             var client2 = new FakeHistoricalBrokersClient(SampleCandles);
             provider = new TwsHistoricalDataProvider(client2, DummyConnection);
 
-            var canonicalSymbol = new CanonicalSymbol(symbol, AssetClass.Stock, "USD", "XNYS");
-            await provider.GetLatestCandleAsync(canonicalSymbol);
+            var instrument = new CanonicalInstrument(symbol, AssetClass.Stock, "USD", "XNYS");
+            await provider.GetLatestCandleAsync(instrument);
             var canonicalContract = client2.CapturedContract!;
 
             Assert.Equal(stringContract.Symbol, canonicalContract.Symbol);
@@ -535,17 +535,17 @@ namespace OpenQuant.Tests.Providers.InteractiveBrokers
         /// </summary>
         private sealed class FakeCustomSymbolTranslator : ISymbolTranslator
         {
-            public CanonicalSymbol FromIbContract(IBApi.Contract contract) =>
+            public CanonicalInstrument FromIbContract(IBApi.Contract contract) =>
                 DefaultSymbolTranslator.Instance.FromIbContract(contract);
 
-            public CanonicalSymbol FromYahooSymbol(string symbol) =>
+            public CanonicalInstrument FromYahooSymbol(string symbol) =>
                 DefaultSymbolTranslator.Instance.FromYahooSymbol(symbol);
 
-            public IBApi.Contract ToIbContract(CanonicalSymbol symbol) =>
+            public IBApi.Contract ToIbContract(CanonicalInstrument instrument) =>
                 new Contract { Symbol = "FAKE-IB-SYMBOL", SecType = "STK", Exchange = "SMART", Currency = "USD" };
 
-            public string ToYahooSymbol(CanonicalSymbol symbol) =>
-                DefaultSymbolTranslator.Instance.ToYahooSymbol(symbol);
+            public string ToYahooSymbol(CanonicalInstrument instrument) =>
+                DefaultSymbolTranslator.Instance.ToYahooSymbol(instrument);
         }
 
         /// <summary>

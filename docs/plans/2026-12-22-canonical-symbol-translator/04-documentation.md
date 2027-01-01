@@ -6,11 +6,13 @@ Document the canonical symbol vocabulary, translation rules, provider usage, and
 
 ## Acceptance criteria
 
-- `README.md` gains a "Canonical Symbols" section (near the market-data provider / API reference sections) that:
-  - Explains `CanonicalSymbol` fields (`Root`, `AssetClass`, `Currency`, `ExchangeMic`, derivative fields) and the `.` class-share convention (`BRK.B`).
-  - Shows copy-pasteable C# examples for `ICanonicalMarketDataProvider` with both `YahooFinanceProvider` and `TwsHistoricalDataProvider` using the same `CanonicalSymbol`.
+- `README.md` gains a "Canonical Symbols and Instruments" section (near the market-data provider / API reference sections) that:
+  - Explains both `CanonicalSymbol` (ticker/listing: `Root`, `Currency`, `ExchangeMic`) and `CanonicalInstrument` (composes symbol with `AssetClass`, `Expiration`, `Strike`, `Right`, `Multiplier`) fields.
+  - Shows both construction styles: convenience (`new CanonicalInstrument("AAPL")`) and composition (`new CanonicalInstrument(new CanonicalSymbol("MSFT", "USD"))`).
+  - Shows copy-pasteable C# examples for `ICanonicalMarketDataProvider` with both `YahooFinanceProvider` and `TwsHistoricalDataProvider` using `CanonicalInstrument`.
   - Summarizes the mapping rules (US stocks, curated international MICs, indices, FX, crypto, options/futures) and links to `ARCHITECTURE.md` for details.
   - States explicitly that existing `string` overloads remain provider-native (`BRK-B` on Yahoo, `BRK B` on IB) and that Yahoo options are unsupported.
+  - Includes a `.Symbol` extraction example: `DefaultSymbolTranslator.Instance.FromYahooSymbol("BRK-B")` returns a `CanonicalSymbol` with `Root = "BRK.B"`, `Currency = "USD"`, `ExchangeMic = null`.
 - `ARCHITECTURE.md` matches the implemented namespaces, types, and injection points (update if implementation differed from the planned contract).
 - No stale or contradictory symbol examples remain in README.
 - Markdown follows repo conventions: single `#` H1, logical heading levels, language-labeled code fences, short lines.
